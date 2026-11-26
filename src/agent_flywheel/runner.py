@@ -33,6 +33,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from . import _dead_peer
 from .contract import (
     MAX_REPORTED_CHECKS,
     RolloutOutput,
@@ -1802,6 +1803,9 @@ class RolloutRunner:
             },
             "trajectory_dir": trajectory_dir,
             "timeout_s": timeout_s,
+            # Decided HERE: our namespace never reaches the child's
+            # environment (``build_child_env``), so its kill switch cannot.
+            "tcp_keepalive": _dead_peer.wanted(),
         }
         env = build_child_env(
             rollout_id=rollout.rollout_id,

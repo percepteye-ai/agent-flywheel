@@ -73,6 +73,14 @@ def main(argv: list[str] | None = None, *, result_out: TextIO | None = None) -> 
     trajectory_dir: str = payload["trajectory_dir"]
     input_shape = payload.get("input_shape") or "text"
 
+    # Before the agent's clients exist: every connection they open notices a
+    # dead peer in about a minute (``_dead_peer``), instead of waiting out a
+    # client read timeout that can be 100 minutes.
+    from ._dead_peer import arm as _arm_keepalive
+
+    if payload.get("tcp_keepalive", True):
+        _arm_keepalive()
+
     # Import inside the child so the agent is constructed with the child's
     # environment already in place -- the routing variables are read by most
     # LLM clients at construction, not at call time. Building the agent in the
