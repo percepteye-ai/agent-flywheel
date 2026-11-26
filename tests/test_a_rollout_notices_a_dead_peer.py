@@ -86,3 +86,14 @@ def test_a_udp_socket_is_left_alone():
         assert not _dead_peer.enable_keepalive(sock)
     finally:
         sock.close()
+
+
+def test_an_in_process_runner_arms_its_own_process(tmp_path, monkeypatch):
+    """``isolation="inprocess"``: the agent's connections are this process's."""
+    monkeypatch.setattr(socket.socket, "connect", socket.socket.connect)
+    monkeypatch.setattr(socket.socket, "connect_ex", socket.socket.connect_ex)
+    monkeypatch.delattr(socket.socket, _dead_peer._ARMED_ATTR, raising=False)
+    RolloutRunner(lambda task: "ok", transport=_NullTransport(),
+                  input_shape="text", artifacts_dir=str(tmp_path),
+                  isolation="inprocess", concurrency=1)
+    assert getattr(socket.socket, _dead_peer._ARMED_ATTR, False)

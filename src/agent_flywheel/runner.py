@@ -1240,6 +1240,10 @@ class RolloutRunner:
         self.transport = transport
         self.artifacts_dir = str(artifacts_dir)
         self.isolation = isolation
+        if isolation == "inprocess" and _dead_peer.wanted():
+            # The agent runs in THIS process, so this is where its
+            # connections are opened (a subprocess child arms its own).
+            _dead_peer.arm()
         self.concurrency = max(1, concurrency)
         self.rollout_timeout_s = rollout_timeout_s
         self.gate_flag = gate_flag
