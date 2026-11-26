@@ -128,6 +128,18 @@ That is the whole product. Not a dashboard you read, not a benchmark you run —
   </tr>
 </table>
 
+
+### Structured replies: declare them
+
+When your agent needs a reply it will parse as JSON -- a judge's verdict, a
+tool-routing decision -- declare it on the call with `response_format`
+(`{"type": "json_object"}` or `{"type": "json_schema", ...}`). Every model the
+control plane routes to then hands back bare JSON, including models that would
+otherwise wrap it in a markdown fence. A call that declares nothing gets the
+reply exactly as the model wrote it: asking for JSON only in the prompt's
+wording is not a contract the platform reads. The SDK never changes your
+call's `response_format`; it records it on the turn's trace.
+
 ## ⚡ Quickstart
 
 **1 · Get a key.** Sign up at **[launch.percepteye.ai](https://launch.percepteye.ai/onboard/agent-sdk)**, name your agent, and copy its `pefw_` key. It is shown once and scoped to that one agent.
