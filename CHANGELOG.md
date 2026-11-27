@@ -17,6 +17,15 @@ repository's.
   launch through `POST /hillclimbs` does not normally see it (control plane
   1.58.0).
 
+### Changed
+
+- **`CUSTOMER_CONTRACT_VERSION` is 1.58.0** in both SDKs. 1.55.0-1.57.0 add
+  only response fields both SDKs already pass through as returned
+  (`prompt_optimization.needs` `recorded_traces`, eligibility's
+  `trainable_model_notes` / `trainable_models_catalog`, a certification's
+  `statistical_caveat`, a result's `promotable`); 1.58.0 adds a model
+  selection's `base_treatment` and the refusal above.
+
 ## 0.6.0
 
 Trace-first prompt optimization (design 2026-11-21): Mission Control improves

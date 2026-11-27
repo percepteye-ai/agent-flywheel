@@ -1,4 +1,4 @@
-"""The customer API reads (contract 1.54.0), case for case with the Node
+"""The customer API reads (contract 1.58.0), case for case with the Node
 SDK's test/customer-api.test.js."""
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ def _client(status, body, calls):
 
 
 def test_pins_contract_and_new_codes():
-    assert CUSTOMER_CONTRACT_VERSION == "1.54.0"
+    assert CUSTOMER_CONTRACT_VERSION == "1.58.0"
     assert ATTACK_REFUSAL_CODES == (
         "attack_set_is_sealed",
         "attack_resistance_measuring",
