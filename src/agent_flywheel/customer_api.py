@@ -133,7 +133,11 @@ CYBER_REFUSAL_CODES = (
 #: ruling on the reward plan's Decision -- what decides whether a training
 #: attempt succeeded -- by anyone but an org admin
 #: (``authority_ruling_requires_org_admin``, 403; the Decision keeps
-#: waiting) (1.54.0).
+#: waiting) (1.54.0); a base stored in a format the GPU host trains only once
+#: dequantized, reached before its conversion
+#: (``opsd_base_needs_dequantization``, 409, retryable, the platform's: the
+#: hill climb door converts it first and returns the conversion as the
+#: hill climb's parent) (1.58.0).
 TRAINING_REFUSAL_CODES = (
     "opsd_prompts_exceed_host",
     "opsd_recipe_tokenizer_hub_unavailable",
@@ -151,6 +155,7 @@ TRAINING_REFUSAL_CODES = (
     "hillclimb_start_invalid",
     "base_merge_failed",
     "authority_ruling_requires_org_admin",
+    "opsd_base_needs_dequantization",
 )
 #: Why a round with your agent is refused before anything is spent (1.51.0;
 #: Mission Control raised each before it published them): its "Allow practice

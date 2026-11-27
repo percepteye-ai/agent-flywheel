@@ -5,6 +5,18 @@ What changed in `agent-flywheel`, by release. The Node SDK,
 ships the same version number in the same release. Commit hashes are this
 repository's.
 
+## Unreleased
+
+### Added
+
+- **`opsd_base_needs_dequantization`** joins `TRAINING_REFUSAL_CODES` (both
+  SDKs): a base stored in a format the GPU host trains only once dequantized
+  (NVIDIA ModelOpt NVFP4 / FP8), reached before its conversion -- 409,
+  retryable, the platform's. Mission Control's hill climb door converts such
+  a base first and returns the conversion as the hill climb's parent, so a
+  launch through `POST /hillclimbs` does not normally see it (control plane
+  1.58.0).
+
 ## 0.6.0
 
 Trace-first prompt optimization (design 2026-11-21): Mission Control improves
