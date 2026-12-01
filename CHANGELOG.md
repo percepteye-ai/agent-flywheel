@@ -39,6 +39,18 @@ repository's.
   `statistical_caveat`, a result's `promotable`); 1.58.0 adds a model
   selection's `base_treatment` and the refusal above.
 
+### Fixed
+
+- **A result the control plane could not take is resent within seconds,
+  even while every slot is busy** (both SDKs). A held result was retried
+  only in front of the next claim -- when a slot freed -- with a backoff of
+  10 s growing to ten minutes, so a result that finished near its deadline
+  while the control plane restarted landed after whoever was waiting for it
+  had stopped. A background flush now resends it after ~2 s, backing off to
+  30 s at most, under every rule that already held a result back (a lost
+  lease still waits for its rollout's deadline). A refusal only a person can
+  fix (401, 403) keeps the long backoff.
+
 ## 0.6.0
 
 Trace-first prompt optimization (design 2026-11-21): Mission Control improves

@@ -485,10 +485,27 @@ _OUTBOX_SCHEMA = "percepteye.outbox/v1"
 #: a credential an operator has to reissue by hand.
 _OUTBOX_MAX_AGE_S = 7 * 24 * 3600.0
 
-#: Backoff between redeliveries of one held result: first retry ~10s after a
-#: failure, doubling per attempt, never more than ten minutes apart.
-_OUTBOX_RETRY_BASE_S = 10.0
-_OUTBOX_RETRY_MAX_S = 600.0
+#: Backoff between redeliveries of one held result the control plane could not
+#: TAKE (no connection, a timeout, 408/429/5xx): first retry ~2s after the
+#: failure, doubling per attempt, never more than 30s apart. Short, because
+#: the usual cause is a control plane restarting for a few seconds, and the
+#: evaluator waiting for this result stops waiting at the rollout's deadline:
+#: a result that finished near its deadline and then sat out a ten-minute
+#: backoff landed after nobody was reading it.
+_OUTBOX_RETRY_BASE_S = 2.0
+_OUTBOX_RETRY_MAX_S = 30.0
+
+#: Backoff for a held result the control plane REFUSED with a status a
+#: reissued credential can change (401, 403): first retry ~10s after it,
+#: never more than ten minutes apart. A person has to act before any of these
+#: lands, so resending every 30s would only be load.
+_OUTBOX_REFUSED_RETRY_BASE_S = 10.0
+_OUTBOX_REFUSED_RETRY_MAX_S = 600.0
+
+#: How often the background flush wakes to see whether a held result is due.
+#: It reads only this process's in-memory schedule, so a wake with nothing due
+#: costs nothing; the outbox directory is listed only when something is.
+_FLUSH_TICK_S = 1.0
 
 #: Consecutive PERMANENT refusals before the loop stops claiming. Counts only
 #: the terminal 4xx branch -- never 408/429/5xx/network, which recover on their
@@ -1206,6 +1223,7 @@ class RolloutRunner:
             self._lease_tokens = {}
             self._retry_due = {}
             self._delivering = set()
+            self._flushed = 0
             return
         if command_output_adapter is not None:
             raise ConfigurationError(
@@ -1289,6 +1307,9 @@ class RolloutRunner:
         self._retry_due: dict[str, float] = {}
         #: Spool files (by name) a delivery currently owns. See ``_drain_one``.
         self._delivering: set[str] = set()
+        #: Results the background flush delivered (``_flush_loop``), added to
+        #: what ``serve_forever`` returns.
+        self._flushed = 0
 
     @property
     def execution_sha256(self) -> str | None:
@@ -2089,6 +2110,42 @@ class RolloutRunner:
             entry.next_beat_at = self._next_beat_at(entry, time.time())
             entry.beating = False
 
+    def _flush_loop(self) -> None:
+        """Send every held result as soon as it is due, whatever the slots do.
+
+        The drain at the top of the claim loop runs only when a slot frees, so
+        on a worker whose every slot was busy with a long rollout, a result
+        that failed to send -- the control plane restarting for a few seconds
+        -- waited for one of those rollouts to finish. Whoever was waiting for
+        that result stopped at the rollout's deadline, recorded the episode as
+        lost, and never read the result that landed afterwards.
+
+        Due is ``_retry_due``, nothing else: the backoff (``_schedule_retry``)
+        and every rule that holds a result back -- a lost lease waits for its
+        rollout's deadline -- are honoured exactly as the claim loop's drain
+        honours them, because it is the same drain. A file a worker is still
+        delivering, or whose rollout is running again, is skipped by the drain
+        itself. Never raises: a flush that fails leaves the results on disk for
+        the next one, and the claim loop never depends on this thread.
+        """
+        while not self._beat_stop.wait(_FLUSH_TICK_S):
+            now = time.time()
+            with self._outbox_lock:
+                due = any(t <= now for t in self._retry_due.values())
+            if not due:
+                continue
+            try:
+                landed = self._drain_outbox()
+            except Exception as exc:
+                self._emit("drain_failed", {
+                    "error": f"{type(exc).__name__}: {exc}",
+                })
+                continue
+            # Counted, because ``serve_forever`` returns how many results
+            # LANDED, and one this thread delivered landed like any other.
+            with self._outbox_lock:
+                self._flushed += landed
+
     # ── the loop ───────────────────────────────────────────────────────────
     def serve_forever(self, *, max_rollouts: int | None = None) -> int:
         """Claim → run → deliver, until stopped.
@@ -2106,6 +2163,12 @@ class RolloutRunner:
             target=self._heartbeat_loop, name="percepteye-heartbeat", daemon=True
         )
         beat.start()
+        with self._outbox_lock:
+            self._flushed = 0
+        flush = threading.Thread(
+            target=self._flush_loop, name="percepteye-outbox-flush", daemon=True
+        )
+        flush.start()
         try:
             with _cf.ThreadPoolExecutor(max_workers=self.concurrency) as pool:
                 # CONTINUOUS, not batch by batch. The loop used to claim N, then
@@ -2255,6 +2318,9 @@ class RolloutRunner:
                 pass
             self._beat_stop.set()
             beat.join(timeout=5.0)
+            flush.join(timeout=5.0)
+            with self._outbox_lock:
+                delivered += self._flushed
         return delivered
 
     def _serve_one(self, rollout: RolloutRequest) -> bool:
@@ -2640,7 +2706,9 @@ class RolloutRunner:
                 permanent and status in _REDELIVERY_CANNOT_FIX
             ) else None
             record["last_error"] = str(exc)
-            kept = self._settle(path, record, delivered=False, retire=retire)
+            kept = self._settle(
+                path, record, delivered=False, retire=retire, refused=permanent,
+            )
             if permanent:
                 self._permanent_refusals += 1
                 self._emit("outcome_undeliverable", {
@@ -2772,7 +2840,7 @@ class RolloutRunner:
 
     def _settle(
         self, path: Path, record: Mapping[str, Any], *,
-        delivered: bool, retire: str | None,
+        delivered: bool, retire: str | None, refused: bool = False,
     ) -> Path:
         """Decide what becomes of one spooled outcome's FILE. The one place.
 
@@ -2794,7 +2862,7 @@ class RolloutRunner:
             with self._outbox_lock:
                 self._retry_due.pop(path.name, None)
         else:
-            self._schedule_retry(path, record)
+            self._schedule_retry(path, record, refused=refused)
         if delivered:
             with self._outbox_lock:
                 self._lease_tokens.pop(key, None)
@@ -2815,21 +2883,36 @@ class RolloutRunner:
             self._lease_tokens.pop(key, None)
         return _move_aside(path, retire)
 
-    def _schedule_retry(self, path: Path, record: Mapping[str, Any]) -> None:
+    def _schedule_retry(
+        self, path: Path, record: Mapping[str, Any], *, refused: bool = False,
+    ) -> None:
         """Hold a result that failed to send until it is worth sending again.
 
-        Jittered exponential backoff on the record's own attempt count, from
-        10s to ten minutes. The drain runs on EVERY slot completion under
-        continuous claiming, and it used to resend every held result each time
-        -- a just-failed delivery was retried at once, each retry spending the
+        Jittered exponential backoff on the record's own attempt count: 2s to
+        30s for a control plane that could not take it, 10s to ten minutes for
+        one that REFUSED it with a status only a person can change
+        (``refused``). The drain runs on EVERY slot completion under continuous
+        claiming, and it used to resend every held result each time -- a
+        just-failed delivery was retried at once, each retry spending the
         transport's full envelope, while the free slots it ran in front of
         waited to claim. Many workers backing off in step against one control
         plane is the other half of an outage, hence the jitter.
+
+        WHAT IS DUE IS SENT BY THE BACKGROUND FLUSH (``_flush_loop``), not only
+        by the drain in front of a claim. That drain runs only when a slot
+        frees, so with every slot busy on long rollouts a held result waited
+        for one of them to finish -- past the deadline of the evaluator waiting
+        for it, which then recorded the episode as lost while the finished
+        result sat on disk.
         """
         import random
 
         attempts = max(1, int(record.get("attempts") or 1))
-        delay = min(_OUTBOX_RETRY_MAX_S, _OUTBOX_RETRY_BASE_S * 2 ** (attempts - 1))
+        base, ceiling = (
+            (_OUTBOX_REFUSED_RETRY_BASE_S, _OUTBOX_REFUSED_RETRY_MAX_S) if refused
+            else (_OUTBOX_RETRY_BASE_S, _OUTBOX_RETRY_MAX_S)
+        )
+        delay = min(ceiling, base * 2 ** (attempts - 1))
         with self._outbox_lock:
             self._retry_due[path.name] = time.time() + delay * random.uniform(0.8, 1.2)
 
@@ -2837,8 +2920,10 @@ class RolloutRunner:
         """Deliver everything the outbox holds that is DUE. Returns how many landed.
 
         Called at the top of the claim loop — BEFORE claiming, because a result
-        already produced is worth more than the next rollout — and once more on
-        the way out (``force``: every held result, due or not). A rollout still
+        already produced is worth more than the next rollout — by the
+        background flush whenever a held result falls due (``_flush_loop``),
+        and once more on the way out (``force``: every held result, due or
+        not). A rollout still
         in flight is skipped: its own worker owns that file until it is
         finished with it. A result not yet due (``_schedule_retry``) is skipped
         without being read, so a drain with nothing due costs one listing.
@@ -2907,7 +2992,9 @@ class RolloutRunner:
                 # that SDK to deliver; this one cannot read it and must not
                 # retire it as unreadable. Looked at again rarely.
                 with self._outbox_lock:
-                    self._retry_due[path.name] = time.time() + _OUTBOX_RETRY_MAX_S
+                    self._retry_due[path.name] = (
+                        time.time() + _OUTBOX_REFUSED_RETRY_MAX_S
+                    )
                 return 0
             _move_aside(path, "unreadable")
             return 0
