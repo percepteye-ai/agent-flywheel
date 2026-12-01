@@ -52,7 +52,7 @@ Ship one line. Your agent keeps running in your process, behind your firewall, o
 <br/>
 [![runtime dependencies](https://img.shields.io/badge/runtime_deps-1-f59e0b?style=for-the-badge)](https://github.com/percepteye-ai/agent-flywheel/blob/main/pyproject.toml)
 [![lines changed in your agent](https://img.shields.io/badge/lines_changed_in_your_agent-0-ec4899?style=for-the-badge)](#-zero-instrumentation-concretely)
-[![tests](https://img.shields.io/badge/tests-2413_·_0_skips-22c55e?style=for-the-badge)](#-development)
+[![tests](https://img.shields.io/badge/tests-2421_·_0_skips-22c55e?style=for-the-badge)](#-development)
 [![license](https://img.shields.io/badge/license-MIT-14b8a6?style=for-the-badge)](https://github.com/percepteye-ai/agent-flywheel/blob/main/LICENSE)
 
 <br/>
@@ -261,11 +261,17 @@ that are mechanisms, not intentions:
   provider that accepts a connection and never answers costs you one timeout
   instead of the whole episode. Adapters translate that ceiling into whatever
   their harness understands; the arithmetic lives in one place.
-- **`serve()` writes no bearer credential to disk.** The outbox sits inside the
-  directory your agent runs in, so the lease token is held only in memory. (The
-  goose hook, which has no long-lived process to hold it, keeps the lease of the
-  one rollout it claimed in a `claim.json` only you can read — 0600, in a 0700
-  directory — until it reports.)
+- **`serve()` writes no bearer credential where your agent runs.** The outbox
+  sits inside the directory your agent runs in, so it never holds a lease
+  token. Each rollout's lease is written down only under `$PERCEPTEYE_HOME`
+  (`leases/<agent>/`, beside the `credentials.json` that `login` writes): 0600,
+  in 0700 directories, removed the moment the rollout settles. It is there so
+  that a process that dies mid-rollout does not strand its work: **the next
+  start hands back every rollout a process that is gone was still running**,
+  before it claims anything, and the control plane requeues them at once
+  instead of when their leases lapse. (The goose hook, which has no long-lived
+  process to hold it, keeps the lease of the one rollout it claimed the same
+  way, in a `claim.json`, until it reports.)
 
 The reason this is spelled out: a delivery path that fails silently is
 indistinguishable from an idle queue. `on_event` is how you tell them apart —
@@ -629,7 +635,7 @@ python -m venv .venv
 
 The last one is **not** the Node package's own suite — that lives in the [Node repository](https://github.com/percepteye-ai/agent-flywheel-node) and runs there with `npm test`. This drives records through the Node writer and asserts the Python `Trajectory` reads them back with the same meaning, which is the half only this repo can check. **It needs a Node checkout**: point `PERCEPTEYE_NODE_SDK` at one, or keep it as a sibling directory. Without one it prints `SKIPPED` and exits 0, and the cross-language tests in the suite above skip with it.
 
-2413 tests, and CI permits **zero skips** — a skipped test and a passing test look identical in a green check mark. CI names `PERCEPTEYE_NODE_SDK` and `PRIME_AGENT_PACKAGE_ROOT` and installs both, so neither the cross-language half nor the tests that execute the real `prime-agent` binary can go green by skipping there. Other jobs assert that a bare install still works on Python 3.10→3.13, that the runtime dependency list never grows past `httpx`, and that the Node SDK never drifts from the Python reader.
+2421 tests, and CI permits **zero skips** — a skipped test and a passing test look identical in a green check mark. CI names `PERCEPTEYE_NODE_SDK` and `PRIME_AGENT_PACKAGE_ROOT` and installs both, so neither the cross-language half nor the tests that execute the real `prime-agent` binary can go green by skipping there. Other jobs assert that a bare install still works on Python 3.10→3.13, that the runtime dependency list never grows past `httpx`, and that the Node SDK never drifts from the Python reader.
 
 [`schema/flywheel-1.json`](https://github.com/percepteye-ai/agent-flywheel/blob/main/schema/flywheel-1.json) is the wire contract and this repository owns it. Absence is never collapsed into zero: `tool_calls=None` means "I did not report tool calls"; `[]` means "I observed zero", a positive claim. The animations above are generated, not drawn — [`docs/assets/render.sh`](https://github.com/percepteye-ai/agent-flywheel/blob/main/docs/assets/render.sh) rebuilds them.
 

@@ -286,10 +286,10 @@ Every event is in [Configuration](configuration.md#watching-a-flywheel-on_event)
 
 ### A result is never silently lost
 
-- **Spooled before the first send.** The result is written to a durable outbox under your `artifacts_dir` *before* it is POSTed, so a process killed mid-request still delivers. The next process over the same directory drains it, and **that drain runs before the next claim**, so a held result is never starved by new work.
+- **Spooled before the first send.** The result is written to a durable outbox under your `artifacts_dir` *before* it is POSTed, so a process killed mid-request still delivers. The next process over the same directory drains it, and **that drain runs before the next claim**, so a held result is never starved by new work. A result the control plane could not take (it was restarting, say) is also resent **in the background within seconds**, backing off to 30 s at most, whether or not a slot is free.
 - **A permanent refusal is retired, never deleted.** If the control plane refuses in a way redelivery cannot fix, the reason is written into the record and the file is renamed out of the retry set, with the task's trajectory kept beside it. Retired names are uniquified, so a second refusal cannot overwrite the first. After three such refusals in a row, `serve()` stops claiming. A result still undeliverable after seven days is kept and no longer retried.
 - **Your agent's turn is bounded well inside the task.** `serve()` derives a per-call ceiling from the task budget and leaves a delivery reserve, so a provider that accepts a connection and never answers costs one timeout instead of the whole task.
-- **`serve()` writes no bearer credential to disk.** The lease token is held only in memory. (The goose hook, which has no long-lived process to hold it, keeps the lease of the one rollout it claimed in a `claim.json` only you can read — 0600, in a 0700 directory — until it reports.)
+- **`serve()` writes no bearer credential where your agent runs.** The outbox holds no lease token. Each rollout's lease is written down only under `$PERCEPTEYE_HOME` (`leases/<agent>/`, beside `credentials.json`): 0600, in 0700 directories, removed the moment the rollout settles, so that **the next start hands back every rollout a process that is gone was still running**, before it claims anything. (The goose hook keeps the lease of the one rollout it claimed the same way, in a `claim.json`, until it reports.)
 
 `outcome_spooled` and `outcome_undeliverable` name a result that is being held or has been retired.
 
@@ -435,7 +435,7 @@ On a practice task whose text is `"count to three"`, the reported trajectory is:
 
 **`unknown`, not `ok`.** The tool returned a string and nothing observed whether the call succeeded. `Tool.invoke({"q": ...})` with a plain dict has no tool-call id to attach, so LangChain returns raw content rather than a `ToolMessage` — and raw content from a tool that worked is byte-identical to raw content from a tool that caught its own exception and returned prose. Calling that `ok` is the single most consequential lie a capture can tell, so the adapter does not.
 
-That is the honest floor zero instrumentation buys you, and it is enforced by [`tests/test_zero_instrumentation.py`](https://github.com/percepteye-ai/agent-flywheel/blob/main/tests/test_zero_instrumentation.py) inside the 2413-test suite. Drive the same tool through a model-issued tool call and the same adapter reports `"outcome": "ok"` with the model's `tool_call_id` attached, because then there is a `ToolMessage` with a real `status`.
+That is the honest floor zero instrumentation buys you, and it is enforced by [`tests/test_zero_instrumentation.py`](https://github.com/percepteye-ai/agent-flywheel/blob/main/tests/test_zero_instrumentation.py) inside the 2421-test suite. Drive the same tool through a model-issued tool call and the same adapter reports `"outcome": "ok"` with the model's `tool_call_id` attached, because then there is a `ToolMessage` with a real `status`.
 
 One call where you *do* know the answer gets you the rest:
 

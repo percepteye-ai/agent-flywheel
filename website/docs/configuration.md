@@ -113,6 +113,9 @@ fw.serve(..., on_event=lambda kind, ev: print(kind, ev))
 | `heartbeat_failed` | a renewal could not be delivered; the next beat comes sooner, against what is left of the lease | `rollout_id`, `error` |
 | `serve_failed` | the SDK itself failed while running a rollout; it is still reported | `rollout_id`, `error` |
 | `abandon_failed` | abandoning a crashed rollout could not be delivered | `rollout_id`, `error` |
+| `lease_handed_back` | a rollout a process that is gone was still running was given back at start-up, and the control plane requeues it | `rollout_id` |
+| `lease_hand_back_failed` | giving such a rollout back failed; an outage is retried in front of the next claim, a refusal drops it | `rollout_id`, `error` |
+| `lease_unrecorded` | a claimed rollout's lease could not be written down, so a restart could not hand it back; it lapses on its own | `rollout_id`, `error` |
 | `episode_plan` | how a rollout's budget was split | `rollout_id`, `budget_s`, `child_s`, `teardown_s`, `delivery_s` |
 | `harness_call_ceiling_inert` | the harness's per-call ceiling is longer than the time the episode leaves the agent; emitted once | `worst_case_call_s`, `child_s` |
 | `outcome_spooled` | the lease was lost before the deadline; the result is held in the outbox | `rollout_id`, `reason`, `path` |
@@ -120,7 +123,7 @@ fw.serve(..., on_event=lambda kind, ev: print(kind, ev))
 | `outcome_undeliverable` | the control plane refused the result in a way resending cannot fix; it is retired, never deleted | `rollout_id`, `status`, `error`, `path` |
 | `outcome_unrebuildable` | a held result could not be read back; it is moved aside | `rollout_id`, `error`, `path` |
 | `outcome_abandoned_in_outbox` | a held result is older than seven days and is no longer retried; it is kept | `rollout_id`, `age_s`, `path` |
-| `drain_failed` | delivering held results failed; they stay on disk and claiming continues | `error` |
+| `drain_failed` | delivering held results (in front of a claim, or from the background flush) failed; they stay on disk and claiming continues | `error` |
 | `delivery_brake` | three deliveries in a row were refused permanently; the flywheel stops claiming | `consecutive_permanent_refusals`, `outbox` |
 
 **`claim_empty` is the one worth wiring first.** Without a callback a flywheel is silent, and an empty queue and a broken claim route look identical — `claim_empty` versus `claim_failed` is what tells them apart. This is the answer to "how do I know it's working."

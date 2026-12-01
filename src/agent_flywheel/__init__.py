@@ -1149,7 +1149,8 @@ def serve(
             successes -- a crash and a graded pass both increment it.
         on_event: ``Callable[[str, dict], None]``, called SYNCHRONOUSLY on
             whichever thread produced the event -- the serving thread for
-            ``claim_*``, a pool worker for the per-rollout kinds, and the
+            ``claim_*``, a pool worker for the per-rollout kinds, the outbox
+            flush thread for a held result resent in the background, and the
             heartbeat thread for ``lease_lost``/``heartbeat_failed`` -- so a
             slow callback slows that thread. Exceptions raised by the callback
             are SWALLOWED: it is an observability hook and must not be able to

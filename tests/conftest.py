@@ -47,14 +47,21 @@ def _no_ambient_agent_mode(monkeypatch):
 
 
 def _isolate_home(patch: pytest.MonkeyPatch, home: pathlib.Path) -> None:
-    """Point HOME (and USERPROFILE, its Windows spelling) at ``home``.
+    """Point HOME (and USERPROFILE, its Windows spelling) at ``home``, and
+    PERCEPTEYE_HOME at a directory of its own beside it.
 
     A PERCEPTEYE_HOME the developer exported names their real install, so it
-    is removed rather than left to stand in.
+    is replaced rather than left to stand in. Replaced, not removed: a runner
+    that serves writes down the leases it holds under PERCEPTEYE_HOME
+    (``RolloutRunner._hold_lease``), so with it unset every serving test would
+    reach the default this guard exists to keep tests out of. Code that
+    honours the variable lands in the test's own directory; code that writes
+    to ``~/.percepteye`` regardless still trips the guard. A test about the
+    default deletes the variable itself, as the Node suite's tests do.
     """
     patch.setenv("HOME", str(home))
     patch.setenv("USERPROFILE", str(home))
-    patch.delenv("PERCEPTEYE_HOME", raising=False)
+    patch.setenv("PERCEPTEYE_HOME", str(home.parent / f"{home.name}-percepteye"))
 
 
 def _assert_untouched(home: pathlib.Path, who: str) -> None:

@@ -195,7 +195,7 @@ The work budget and the lease are **separate numbers for separate jobs**: `deadl
 
 A `410` from any control-plane call raises `LeaseLost`. The heartbeat worker then marks the rollout, emits `lease_lost`, and **kills the child** — under an earlier design the child kept working for the rest of its timeout against a credential the server had already revoked.
 
-**A crashed worker needs no cleanup call.** Nothing in this package handles `SIGINT` or `SIGTERM`, so a killed process orphans its in-flight rollouts rather than abandoning them; the control plane reclaims them by lease expiry — up to 30 minutes — and hands them to the next claimer. `max_rollouts=N` is the only clean exit, checked at the top of the loop.
+**A crashed worker needs no cleanup call.** Nothing in this package handles `SIGINT` or `SIGTERM`, so a killed process leaves its in-flight rollouts claimed. Each claimed lease is written down under `$PERCEPTEYE_HOME/leases/<agent>/` while its rollout runs, and **the next start on that host hands back every rollout a process that is gone still held** (`flywheel_crash`), before it claims anything, so the control plane requeues them at once. One no process restarts for is reclaimed by lease expiry — up to 30 minutes — and handed to the next claimer. `max_rollouts=N` is the only clean exit, checked at the top of the loop.
 
 ---
 

@@ -51,6 +51,21 @@ repository's.
   lease still waits for its rollout's deadline). A refusal only a person can
   fix (401, 403) keeps the long backoff.
 
+- **A restart hands back the rollouts the process was running** (both SDKs).
+  Lease tokens lived only in memory, so a runner that died mid-rollout left
+  every rollout it held claimed -- unclaimable by anyone -- until its lease
+  lapsed, up to 30 minutes later, by which time many were past their
+  deadline and were retired instead of run. Each claimed lease is now written
+  down under `$PERCEPTEYE_HOME/leases/<agent>/` (beside `credentials.json`,
+  0600 in 0700 directories, never under `artifacts_dir`) and removed when the
+  rollout settles. The next start, before it claims anything, abandons every
+  rollout a process that is gone still held (`flywheel_crash`, so the control
+  plane requeues it at once). A lease whose holder may still be running --
+  another live process on this host, a runner in this process, another host
+  -- is left alone; one past its deadline, or whose result is already in the
+  outbox, is dropped without a call. New `on_event` kinds:
+  `lease_handed_back`, `lease_hand_back_failed`, `lease_unrecorded`.
+
 ## 0.6.0
 
 Trace-first prompt optimization (design 2026-11-21): Mission Control improves

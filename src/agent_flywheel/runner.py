@@ -23,10 +23,12 @@ import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
 import time
+import uuid
 import warnings
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -34,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from . import _dead_peer
+from .credentials import _private_dir, credentials_path
 from .contract import (
     MAX_REPORTED_CHECKS,
     RolloutOutput,
@@ -506,6 +509,22 @@ _OUTBOX_REFUSED_RETRY_MAX_S = 600.0
 #: It reads only this process's in-memory schedule, so a wake with nothing due
 #: costs nothing; the outbox directory is listed only when something is.
 _FLUSH_TICK_S = 1.0
+
+#: Version tag on a held lease (see ``RolloutRunner._hold_lease``). The Node
+#: SDK writes the same record under the same directory.
+_LEASE_SCHEMA = "percepteye.lease/v1"
+
+#: Why a rollout a restarted process held is handed back. The flywheel/1
+#: contract's closest reason: the process running the rollout went away, which
+#: is the flywheel failing, not the agent. Requeued while attempts remain.
+_LEASE_HANDBACK_REASON = "flywheel_crash"
+
+#: The runners in THIS process that are serving now, by holder id. A lease file
+#: naming this process's pid and a holder not in this set was left by an
+#: earlier process that had the same pid (a restarted container's pid 1, say)
+#: or by a runner here that is gone.
+_LIVE_LEASE_HOLDERS: set[str] = set()
+_LIVE_LEASE_HOLDERS_LOCK = threading.Lock()
 
 #: Consecutive PERMANENT refusals before the loop stops claiming. Counts only
 #: the terminal 4xx branch -- never 408/429/5xx/network, which recover on their
@@ -1224,6 +1243,9 @@ class RolloutRunner:
             self._retry_due = {}
             self._delivering = set()
             self._flushed = 0
+            self._held_leases = {}
+            self._lease_holder = uuid.uuid4().hex
+            self._lease_dir = None
             return
         if command_output_adapter is not None:
             raise ConfigurationError(
@@ -1310,6 +1332,13 @@ class RolloutRunner:
         #: Results the background flush delivered (``_flush_loop``), added to
         #: what ``serve_forever`` returns.
         self._flushed = 0
+        #: Lease files this runner wrote for rollouts it is running, by attempt
+        #: key. See ``_hold_lease``.
+        self._held_leases: dict[str, Path] = {}
+        #: Who this runner is in a lease file, beside the pid and host.
+        self._lease_holder = uuid.uuid4().hex
+        #: Resolved when serving starts (``_lease_root``).
+        self._lease_dir: Path | None = None
 
     @property
     def execution_sha256(self) -> str | None:
@@ -2165,11 +2194,24 @@ class RolloutRunner:
         beat.start()
         with self._outbox_lock:
             self._flushed = 0
+        with _LIVE_LEASE_HOLDERS_LOCK:
+            _LIVE_LEASE_HOLDERS.add(self._lease_holder)
         flush = threading.Thread(
             target=self._flush_loop, name="percepteye-outbox-flush", daemon=True
         )
         flush.start()
+        # A process that died holding rollouts left them CLAIMED; they are
+        # handed back before this one claims anything, and again in front of
+        # later claims only while the control plane could not take that.
+        hand_back_due = True
         try:
+            try:
+                hand_back_due = self._hand_back_orphaned_leases()
+            except Exception as exc:  # housekeeping, never the job
+                hand_back_due = False
+                self._emit("lease_hand_back_failed", {
+                    "rollout_id": "", "error": f"{type(exc).__name__}: {exc}",
+                })
             with _cf.ThreadPoolExecutor(max_workers=self.concurrency) as pool:
                 # CONTINUOUS, not batch by batch. The loop used to claim N, then
                 # wait for ALL N to finish before claiming again, so the agent
@@ -2211,6 +2253,15 @@ class RolloutRunner:
                     # abandoned/deadline_exceeded. That is the incident this
                     # whole mechanism exists to end, and it must not be
                     # reachable FROM the mechanism.
+                    if hand_back_due:
+                        try:
+                            hand_back_due = self._hand_back_orphaned_leases()
+                        except Exception as exc:  # housekeeping, never the job
+                            hand_back_due = False
+                            self._emit("lease_hand_back_failed", {
+                                "rollout_id": "",
+                                "error": f"{type(exc).__name__}: {exc}",
+                            })
                     try:
                         delivered += self._drain_outbox()
                     except Exception as exc:
@@ -2296,6 +2347,10 @@ class RolloutRunner:
                             self._inflight[_attempt_key(r)] = _InFlight(
                                 r, _interval, now + _interval
                             )
+                    # Written down BEFORE anything runs, so a process that dies
+                    # from here on leaves what the next start hands back.
+                    for r in rollouts:
+                        self._hold_lease(r)
                     # _serve_one really does not raise now — it has the
                     # `except Exception` this line's comment used to CLAIM it
                     # had. Before, a ContractViolation from `to_wire` (not a
@@ -2321,6 +2376,8 @@ class RolloutRunner:
             flush.join(timeout=5.0)
             with self._outbox_lock:
                 delivered += self._flushed
+            with _LIVE_LEASE_HOLDERS_LOCK:
+                _LIVE_LEASE_HOLDERS.discard(self._lease_holder)
         return delivered
 
     def _serve_one(self, rollout: RolloutRequest) -> bool:
@@ -2375,6 +2432,9 @@ class RolloutRunner:
             with self._inflight_lock:
                 if self._inflight.get(key) is mine:
                     self._inflight.pop(key, None)
+            # Settled -- reported, held in the outbox, or handed back -- so a
+            # restart has nothing of this rollout to give back.
+            self._release_lease(key)
             # DELIVERED, not "no longer in the retry set". The trajectory is
             # the only local copy of this rollout's evidence -- the artifacts
             # too big or too binary to travel inside the report exist nowhere
@@ -2517,18 +2577,21 @@ class RolloutRunner:
         key = _attempt_key(rollout)
         if deadline is None:
             deadline = time.time() + self._delivery_budget_for(key)
-        # IN MEMORY, NEVER ON DISK. The lease token is a bearer credential --
-        # it authorises reporting and abandoning this rollout -- and the outbox
-        # lives under ``artifacts_dir``, one level up from the working
-        # directory the customer's UNTRUSTED agent is handed as its cwd. It ran
-        # as this uid, so no file mode could keep it out, and any sweep of that
-        # tree into an artifact bundle carried the credential with it.
+        # IN MEMORY, NEVER IN THE OUTBOX. The lease token is a bearer
+        # credential -- it authorises reporting and abandoning this rollout --
+        # and the outbox lives under ``artifacts_dir``, one level up from the
+        # working directory the customer's UNTRUSTED agent is handed as its
+        # cwd. It ran as this uid, so no file mode could keep it out, and any
+        # sweep of that tree into an artifact bundle carried the credential
+        # with it.
         #
         # Redelivery inside THIS process still has the token, which is the only
-        # redelivery that could ever have used it: a token survives on disk
-        # only to outlive the process, and a lease that outlives its process is
-        # one the control plane's reaper has already cleared. Keeping it in
-        # memory loses nothing that was real and ends the disclosure.
+        # redelivery that could ever have used it: a lease that outlives its
+        # process is handed back by the next start (``_hold_lease``, which
+        # keeps it beside ``credentials.json``, never under ``artifacts_dir``)
+        # or cleared by the control plane's reaper, so the token is refused
+        # either way. Keeping it in memory loses nothing that was real and
+        # ends the disclosure.
         if rollout.lease_token:
             with self._outbox_lock:
                 self._lease_tokens[key] = rollout.lease_token
@@ -3031,6 +3094,181 @@ class RolloutRunner:
             self._purge_trajectory(_record_key(record))
         return delivered
 
+    # ── leases a restart hands back ────────────────────────────────────────
+    def _lease_root(self) -> Path:
+        """``$PERCEPTEYE_HOME/leases/<agent>``: where the leases this process
+        holds are written down.
+
+        NOT under ``artifacts_dir``. The outbox is there, and so is the working
+        directory the customer's UNTRUSTED agent is handed, and any bundle that
+        sweeps that tree; the outbox carries no credential for exactly that
+        reason. A lease token is one, so it lives where this package's other
+        credential lives -- beside ``credentials.json``, in directories only
+        their owner can enter -- as the goose hook's ``claim.json`` does. The
+        Node SDK uses the same directory and the same record.
+        """
+        if self._lease_dir is None:
+            agent = getattr(self.transport, "agent_id", None)
+            slug = _fs_slug(agent) if isinstance(agent, str) and agent else "agent"
+            self._lease_dir = credentials_path().parent / "leases" / slug
+        return self._lease_dir
+
+    def _hold_lease(self, rollout: RolloutRequest) -> None:
+        """Write down a lease this process now holds, so a RESTART can hand it
+        back.
+
+        The token is the reason the file exists: the control plane takes an
+        abandon only from the holder of the lease, so a rollout given back
+        without it could tear down another worker that holds it now. Without
+        this, a process that died while running rollouts left them CLAIMED --
+        unclaimable by anyone -- until each lease lapsed, up to half an hour
+        later, by which time many were past their deadline and were retired
+        rather than run.
+
+        0600 in a 0700 directory (``_lease_root``), and gone the moment the
+        rollout settles (``_release_lease``). Never fatal: a lease that cannot
+        be written down lapses on its own, as every lease did before.
+        """
+        if not rollout.lease_token:
+            return
+        key = _attempt_key(rollout)
+        try:
+            root = self._lease_root()
+            for directory in (root.parent.parent, root.parent, root):
+                _private_dir(directory)
+            path = root / f"{_fs_slug(key)}.json"
+            record = {
+                "schema": _LEASE_SCHEMA,
+                "rollout_id": rollout.rollout_id,
+                "lease_token": rollout.lease_token,
+                "deadline_ts": float(rollout.deadline_ts),
+                "host": socket.gethostname(),
+                "pid": os.getpid(),
+                "holder": self._lease_holder,
+                "claimed_ts": time.time(),
+            }
+            tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump(record, fh)
+                os.replace(tmp, path)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+        except Exception as exc:
+            self._emit("lease_unrecorded", {
+                "rollout_id": rollout.rollout_id,
+                "error": f"{type(exc).__name__}: {exc}",
+            })
+            return
+        with self._outbox_lock:
+            self._held_leases[key] = path
+
+    def _release_lease(self, key: str) -> None:
+        """This rollout is settled -- reported, held in the outbox, or handed
+        back -- so a restart has nothing of it to give back."""
+        with self._outbox_lock:
+            path = self._held_leases.pop(key, None)
+        if path is None:
+            return
+        try:
+            path.unlink()
+        except OSError:  # FileNotFoundError included: already gone
+            pass
+
+    def _hand_back_orphaned_leases(self) -> bool:
+        """Give back every rollout a process that is GONE held and did not
+        finish. Returns whether any is worth trying again (the control plane
+        could not take the abandon just now).
+
+        Run before this process claims anything, so the control plane requeues
+        that work at once rather than when its lease lapses. Only a lease whose
+        holder is certainly gone is touched (``_lease_holder_alive``): another
+        runner on this host serving the same agent keeps its own. A lease past
+        its rollout's deadline is dropped unsent, because nothing can run that
+        rollout any more. A lease whose rollout's result is already in the
+        outbox is dropped unsent too: the result IS the rollout finishing, and
+        the drain delivers it.
+
+        Never raises; nothing here may keep the loop from claiming.
+        """
+        root = self._lease_root()
+        try:
+            paths = sorted(root.glob("*.json"))
+        except OSError:
+            return False
+        with self._outbox_lock:
+            mine = set(self._held_leases.values())
+        retry = False
+        for path in paths:
+            if path in mine:
+                continue
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                record = None
+            if not isinstance(record, dict):
+                _unlink_quietly(path)  # written whole or not at all: not a lease
+                continue
+            if record.get("schema") != _LEASE_SCHEMA:
+                continue                # another SDK's shape: left for it
+            rollout_id = record.get("rollout_id")
+            token = record.get("lease_token")
+            if not (isinstance(rollout_id, str) and rollout_id
+                    and isinstance(token, str) and token):
+                _unlink_quietly(path)
+                continue
+            if _lease_holder_alive(record):
+                continue
+            try:
+                deadline = float(record.get("deadline_ts") or 0.0)
+            except (TypeError, ValueError):
+                deadline = 0.0
+            if deadline > 0 and time.time() >= deadline:
+                _unlink_quietly(path)
+                continue
+            rollout = RolloutRequest(
+                rollout_id=rollout_id, turn_input="", llm_url="", api_key="",
+                artifacts_dir="", deadline_ts=deadline, lease_token=token,
+            )
+            if self._spool_path(_attempt_key(rollout)).exists():
+                _unlink_quietly(path)
+                continue
+            try:
+                self.transport.abandon(
+                    rollout, reason=_LEASE_HANDBACK_REASON,
+                    detail=("the agent process that held this rollout stopped "
+                            "before finishing it; handed back when it restarted"),
+                )
+            except LeaseLost:
+                # Not ours any more: reaped, reassigned or reported. Nothing
+                # to give back.
+                _unlink_quietly(path)
+                continue
+            except TransportError as exc:
+                if _is_permanent_refusal(exc):
+                    _unlink_quietly(path)
+                else:
+                    retry = True
+                self._emit("lease_hand_back_failed", {
+                    "rollout_id": rollout_id, "error": str(exc),
+                })
+                continue
+            except Exception as exc:
+                retry = True
+                self._emit("lease_hand_back_failed", {
+                    "rollout_id": rollout_id,
+                    "error": f"{type(exc).__name__}: {exc}",
+                })
+                continue
+            _unlink_quietly(path)
+            self._emit("lease_handed_back", {"rollout_id": rollout_id})
+        return retry
+
     def _collect_artifacts(
         self, rollout: RolloutRequest, out: RolloutOutput,
     ) -> None:
@@ -3182,6 +3420,43 @@ class RolloutRunner:
             # this package, and routing a failed callback back through the
             # callback is a loop.
             pass
+
+
+def _unlink_quietly(path: Path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+def _lease_holder_alive(record: Mapping[str, Any]) -> bool:
+    """Whether the process that wrote a held lease may still be running it.
+
+    TRUE WHENEVER IT CANNOT BE TOLD, because the wrong answer the other way
+    hands back a rollout a live process is running. Another host's lease (a
+    home shared over the network), a record with no usable pid, a pid this
+    user cannot signal, and Windows (where there is no harmless signal to
+    probe with) are all alive. The pid of THIS process is alive only for a
+    runner here that is serving now: anything else under this pid was left by
+    an earlier process that had it.
+    """
+    if record.get("host") != socket.gethostname():
+        return True
+    pid = record.get("pid")
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return True
+    if pid == os.getpid():
+        with _LIVE_LEASE_HOLDERS_LOCK:
+            return record.get("holder") in _LIVE_LEASE_HOLDERS
+    if os.name == "nt":
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def _fs_slug(value: str) -> str:
