@@ -14,6 +14,18 @@ if _HERE not in sys.path:
 
 
 @pytest.fixture(autouse=True)
+def _gateway_relay_only_where_asked(request, monkeypatch):
+    """Rollouts reach their gateway on its own address in every test but the
+    ones marked ``gateway_relay`` (``gateway_relay``): the suite's routing,
+    credential and auxiliary-route tests read that address, and the relay's
+    own tests drive it for real."""
+    if request.node.get_closest_marker("gateway_relay"):
+        monkeypatch.delenv("PERCEPTEYE_GATEWAY_RELAY", raising=False)
+        return
+    monkeypatch.setenv("PERCEPTEYE_GATEWAY_RELAY", "0")
+
+
+@pytest.fixture(autouse=True)
 def _no_ambient_agent_mode(monkeypatch):
     """Keep the developer's own PERCEPTEYE_AGENT_MODE out of the suite.
 

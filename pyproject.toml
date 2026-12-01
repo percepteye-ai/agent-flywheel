@@ -147,3 +147,6 @@ select = ["E", "F", "W", "I", "B", "UP", "RUF"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra -q"
+markers = [
+    "gateway_relay: runs rollouts through the gateway relay (tests/conftest.py turns it off everywhere else)",
+]

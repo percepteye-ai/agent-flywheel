@@ -518,19 +518,24 @@ def _enclosing_callers(path: pathlib.Path, attr_or_name: str) -> list[str]:
 def test_the_budget_arithmetic_has_exactly_one_consumer():
     """A second copy of this arithmetic is how a reserve and its cost drift.
 
-    ``run_one`` is the ONLY place an episode budget becomes a child deadline,
+    ``_run_one`` is the ONLY place an episode budget becomes a child deadline,
     so both child paths -- and therefore every adapter, including ones that do
     not exist yet -- inherit the same division by construction. The one other
     caller is ``harness_call_ceiling_s``, the adapter-facing translation
     helper: that is an adapter ASKING core, which is the supported direction.
     """
     callers = _enclosing_callers(SRC / "runner.py", "episode_plan")
-    assert sorted(callers) == ["harness_call_ceiling_s", "run_one"], (
+    assert sorted(callers) == ["_run_one", "harness_call_ceiling_s"], (
         f"the episode budget is divided somewhere new: {callers}"
     )
+    assert set(_enclosing_callers(SRC / "runner.py", "_run_one")) == {
+        "run_one"
+    }, "a second path runs a rollout, and it would divide the budget its own way"
+    # ``run_one`` routes the rollout's gateway through the relay
+    # (``gateway_relay``) and is reached from one place.
     assert set(_enclosing_callers(SRC / "runner.py", "run_one")) == {
         "_serve_one_inner"
-    }, "a second path runs a rollout, and it would divide the budget its own way"
+    }
 
 
 def test_the_report_leaves_through_exactly_one_door():

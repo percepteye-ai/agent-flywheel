@@ -9,6 +9,19 @@ repository's.
 
 ### Added
 
+- **A rollout's model calls ride out a Mission Control restart**
+  (`gateway_relay`, both SDKs). The runner hands the agent a local relay
+  address for its gateway (`OPENAI_BASE_URL` and the rest, the hosted-model
+  route, the model-call counter: one address) and forwards each request
+  unchanged, retrying ONLY what says Mission Control is not there -- a
+  refused, reset or dropped connection before a response, or a 502/503/504
+  that is not its own JSON answer -- for at most 180 s and never past the
+  rollout's deadline. Mission Control's own refusals are relayed at once and
+  a response that started streaming is never retried. A deploy used to cost
+  every episode with a call in flight (46 at one, 2026-12-01). On by default;
+  `PERCEPTEYE_GATEWAY_RELAY=0` turns it off; a gateway reached through a
+  proxy keeps the direct address.
+
 - **`opsd_base_needs_dequantization`** joins `TRAINING_REFUSAL_CODES` (both
   SDKs): a base stored in a format the GPU host trains only once dequantized
   (NVIDIA ModelOpt NVFP4 / FP8), reached before its conversion -- 409,

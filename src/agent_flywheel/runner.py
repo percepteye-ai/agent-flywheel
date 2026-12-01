@@ -1405,6 +1405,22 @@ class RolloutRunner:
 
     # ── one rollout ────────────────────────────────────────────────────────
     def run_one(self, rollout: RolloutRequest) -> RolloutOutput:
+        """Run one claimed rollout, its gateway reached through this
+        process's relay (``gateway_relay``): a Mission Control restart in
+        the middle of a model call is ridden out, not the episode's end.
+        THE one place every rollout runs, in-process and command alike, so
+        the agent, its adapters, the hosted-model route and the policy-call
+        counter all see the same address. Switched off, or a gateway behind
+        a proxy: the rollout runs on the direct address, as before."""
+        from .gateway_relay import shared_relay
+
+        relay = shared_relay()
+        if relay is None:
+            return self._run_one(rollout)
+        with relay.routed(rollout) as routed:
+            return self._run_one(routed)
+
+    def _run_one(self, rollout: RolloutRequest) -> RolloutOutput:
         budget = rollout.seconds_remaining(time.time())
         if budget <= 0.0:
             # Already past its deadline when we got it -- a queue backlog, a
