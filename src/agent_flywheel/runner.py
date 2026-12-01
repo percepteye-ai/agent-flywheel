@@ -2683,13 +2683,17 @@ class RolloutRunner:
             with self._outbox_lock:
                 self._retry_due[path.name] = deadline_ts
             # NEVER RACE A LIVE HOLDER. The lease is gone, so the control plane
-            # may already have handed this rollout to someone else, and for an
-            # ordinary rollout its report route performs no ownership check —
-            # our stale result would simply overwrite theirs. Past the
-            # deadline no new claim is possible (the control plane refuses to
-            # claim a rollout whose budget has elapsed), so the drain delivers
-            # it then. DEPENDS ON THAT SERVER-SIDE PREDICATE: if claiming past
-            # the deadline ever becomes possible, this becomes a race.
+            # may already have handed this rollout to someone else. A current
+            # control plane keeps a report sent under a superseded lease as a
+            # late report and leaves the live holder's attempt alone, but an
+            # older one's report route for an ordinary rollout performs no
+            # ownership check, so our stale result would overwrite theirs.
+            # Past the deadline no new claim is possible (the control plane
+            # refuses to claim a rollout whose budget has elapsed), so the
+            # drain delivers it then. If the rollout was closed by then, the
+            # control plane keeps the report as a late report: on the row,
+            # not counted. DEPENDS ON THAT SERVER-SIDE PREDICATE: if claiming
+            # past the deadline ever becomes possible, this becomes a race.
             self._emit("outcome_spooled", {
                 "rollout_id": rollout_id,
                 "reason": "lease_lost_before_deadline",
