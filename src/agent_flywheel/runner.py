@@ -36,7 +36,6 @@ from pathlib import Path
 from typing import Any
 
 from . import _dead_peer
-from .credentials import _private_dir, credentials_path
 from .contract import (
     MAX_REPORTED_CHECKS,
     RolloutOutput,
@@ -48,6 +47,7 @@ from .contract import (
     seeds_to_wire,
     termination_to_wire,
 )
+from .credentials import _private_dir, credentials_path
 from .entrypoint import TASK, InputShape, ResolvedEntrypoint, resolve_entrypoint
 from .errors import (
     ConfigurationError,

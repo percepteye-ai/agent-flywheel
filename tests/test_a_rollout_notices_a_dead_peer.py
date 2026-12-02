@@ -73,7 +73,8 @@ def test_the_probe_schedule_declares_a_dead_peer_within_two_minutes():
         idle = getattr(socket, "TCP_KEEPIDLE", None) or socket.TCP_KEEPALIVE
         assert sock.getsockopt(socket.IPPROTO_TCP, idle) == _dead_peer._IDLE_S
         if hasattr(socket, "TCP_KEEPINTVL"):
-            assert sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL) == _dead_peer._INTERVAL_S
+            assert (sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL)
+                    == _dead_peer._INTERVAL_S)
             assert sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT) == _dead_peer._COUNT
     finally:
         sock.close()

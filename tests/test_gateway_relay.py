@@ -20,9 +20,9 @@ from types import SimpleNamespace
 import pytest
 
 from agent_flywheel import gateway_relay as gr
+from agent_flywheel.contract import RolloutRequest
 
 pytestmark = pytest.mark.gateway_relay
-from agent_flywheel.contract import RolloutRequest
 
 
 class _Upstream:

@@ -44,7 +44,8 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from typing import Any, Iterator
+from collections.abc import Iterator
+from typing import Any
 
 __all__ = [
     "RELAY_ENV",
@@ -91,7 +92,7 @@ def _proxied(url: str) -> bool:
 class _Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
-    relay: "GatewayRelay"
+    relay: GatewayRelay
 
 
 class GatewayRelay:

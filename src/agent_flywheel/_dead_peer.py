@@ -62,7 +62,7 @@ def enable_keepalive(sock: socket.socket) -> bool:
         return False
 
 
-def wanted(environ: "dict[str, str] | None" = None) -> bool:
+def wanted(environ: dict[str, str] | None = None) -> bool:
     """Whether keepalive is on, read in the PARENT (the switch is in our
     namespace, which the child's environment never carries)."""
     env = os.environ if environ is None else environ
