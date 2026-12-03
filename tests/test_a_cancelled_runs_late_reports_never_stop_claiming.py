@@ -92,3 +92,16 @@ def test_a_configuration_refusal_still_brakes_after_late_reports(tmp_path):
         tmp_path, [_late("rl_1"), forbidden, forbidden, forbidden] + [forbidden] * 8)
     assert [m for m in messages if "stopped claiming" in m], messages
     assert len(tr.handed_out) < 6
+
+
+def test_a_recorded_late_report_starts_the_count_over_as_a_delivery_does(tmp_path):
+    """Two refusals, a recorded late report, two more refusals: never three in
+    a row, so no brake -- the late report proved the key delivers. Mutation:
+    leave the count where it was (the fourth refusal brakes, red)."""
+    forbidden = TransportError(
+        "POST /rollouts/rl/result -> HTTP 403: missing scope rollout.report",
+        status_code=403)
+    tr, messages, _events = _serve(
+        tmp_path, [forbidden, forbidden, _late("rl_3"), forbidden, forbidden])
+    assert not [m for m in messages if "stopped claiming" in m], messages
+    assert len(tr.handed_out) == 6
