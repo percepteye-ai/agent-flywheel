@@ -105,3 +105,23 @@ def test_a_recorded_late_report_starts_the_count_over_as_a_delivery_does(tmp_pat
         tmp_path, [forbidden, forbidden, _late("rl_3"), forbidden, forbidden])
     assert not [m for m in messages if "stopped claiming" in m], messages
     assert len(tr.handed_out) == 6
+
+
+def test_the_http_client_carries_the_refusals_body():
+    """The runner reads ``recorded`` off ``TransportError.body``: the client
+    must carry the answer's JSON object on the terminal 4xx (the Node SDK's
+    ``body`` too). Mutation: drop ``body=`` from the raise (None, red)."""
+    import httpx
+    import pytest
+
+    from agent_flywheel._http import ControlPlaneClient
+
+    answer = {"detail": {"error": "late_report", "recorded": True, "detail": "kept"}}
+    client = ControlPlaneClient(
+        "http://cp.invalid", "pfk_test", max_attempts=1,
+        client=httpx.Client(transport=httpx.MockTransport(
+            lambda request: httpx.Response(409, json=answer))))
+    with pytest.raises(TransportError) as caught:
+        client.request("POST", "/rollouts/rl_1/result", json_body={})
+    assert caught.value.status_code == 409
+    assert caught.value.body == answer
