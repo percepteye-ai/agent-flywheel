@@ -528,10 +528,11 @@ _LIVE_LEASE_HOLDERS_LOCK = threading.Lock()
 
 #: Consecutive PERMANENT refusals before the loop stops claiming. Counts only
 #: the terminal 4xx branch -- never 408/429/5xx/network, which recover on their
-#: own, and never a 409, which is one rollout's state (:func:`_counts_toward_brake`)
-#: -- and resets on the first delivery, a recorded late report included. Three, because one is a bad payload
-#: and three in a row is a configuration that will refuse the next thousand
-#: too: "every rollout since 2026-09-10" becomes one rollout and a named error.
+#: own, and never a 409, which is one rollout's state
+#: (:func:`_counts_toward_brake`) -- and resets on the first delivery, a
+#: recorded late report included. Three, because one is a bad payload and
+#: three in a row is a configuration that will refuse the next thousand too:
+#: "every rollout since 2026-09-10" becomes one rollout and a named error.
 _PERMANENT_REFUSAL_LIMIT = 3
 
 #: Refusals redelivering the SAME BYTES cannot change. 404 (no such rollout),
