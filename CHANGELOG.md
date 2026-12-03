@@ -5,6 +5,34 @@ What changed in `agent-flywheel`, by release. The Node SDK,
 ships the same version number in the same release. Commit hashes are this
 repository's.
 
+## 0.6.1
+
+A run cancelled under the flywheel no longer stops it claiming. Both SDKs,
+same rule.
+
+### Fixed
+
+- **A cancelled run's late reports never stop the flywheel claiming**
+  (Python). Cancelling a run abandons its open rollouts, and every result the
+  agent then delivers for them is answered `409 {"error": "late_report",
+  "recorded": true}`: kept on the row, not counted. 0.6.0 counted each as a
+  permanent refusal, so three in a row tripped the delivery brake and the
+  flywheel stopped claiming the NEXT run's work (2026-12-02: one cancel
+  stopped both agent processes). A recorded late report is now a delivered
+  outcome -- settled like a delivery, the brake's count starting over, and
+  reported as `rollout_reported` with `late_report: true` -- and no 409 (a
+  late report the row could not keep, a `result_conflict`) counts toward the
+  brake: each is one rollout's state, never the flywheel's configuration. A
+  configuration refusal (a key missing `rollout.report`) still brakes.
+- **A recorded late report is delivered, not retired as refused** (both
+  SDKs). It used to leave the outbox as `*.refused-409` with a warning that
+  the result had been refused.
+
+### Added
+
+- **`TransportError.body`** (both SDKs): the control plane's answer, parsed,
+  when it answered a refusal with a JSON object; `None`/`null` otherwise.
+
 ## 0.6.0
 
 Trace-first prompt optimization (design 2026-11-21): Mission Control improves
