@@ -232,6 +232,7 @@ class ControlPlaneClient:
         deadline: float | None = None,
         retry_if_ambiguous: bool = True,
         headers: Mapping[str, str] | None = None,
+        retry_rate_limited: bool = True,
     ) -> dict[str, Any]:
         """Send one request, retrying transient failures.
 
@@ -314,6 +315,16 @@ class ControlPlaneClient:
                                 ambiguous=ambiguous, body=_json_object(resp))
             ambiguous = ambiguous or _may_have_performed(resp.status_code)
 
+            if resp.status_code == 429 and not retry_rate_limited:
+                # The caller has better to do than sleep here (the claim loop
+                # harvests finished rollouts while it waits): handed back AT
+                # ONCE with the server's own backoff, never retried in place.
+                raise TransportError(
+                    f"{method} {path} -> HTTP 429: {_detail(resp)}",
+                    status_code=429, ambiguous=ambiguous,
+                    body=_json_object(resp),
+                    retry_after_s=_retry_after(resp),
+                )
             if resp.status_code == 429 or (
                 resp.status_code in _RETRY_STATUS and retry_if_ambiguous
             ):

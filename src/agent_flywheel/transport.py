@@ -415,7 +415,25 @@ class AttachTransport:
         }
         if self.agent_execution_sha256 is not None:
             claim_body["agent_execution_sha256"] = self.agent_execution_sha256
-        body = self._c.request(
+        try:
+            body = self._claim_request(claim_body)
+        except TransportError as exc:
+            if exc.status_code != 429:
+                raise
+            # BACKPRESSURE, not a failure: the control plane holds this
+            # agent's width at what the serving model's live load allows
+            # (Mission Control ``serving_backpressure``) or at its claim
+            # rate. No work now; come back after the server's jittered
+            # backoff. Never retried in place (the loop harvests finished
+            # rollouts while it waits) and never a refusal that brakes
+            # claiming.
+            return [], claim_backoff_ms(exc)
+        raw = body.get("rollouts") or []
+        poll_after = int(body.get("poll_after_ms") or 1000)
+        return self._parsed(raw), poll_after
+
+    def _claim_request(self, claim_body: dict[str, Any]) -> dict[str, Any]:
+        return self._c.request(
             "POST",
             "/rollouts/claim",
             json_body=claim_body,
@@ -432,9 +450,10 @@ class AttachTransport:
             # first batch reaches this worker instead of sitting unheld until
             # its leases lapse.
             retry_if_ambiguous=True,
+            retry_rate_limited=False,
         )
-        raw = body.get("rollouts") or []
-        poll_after = int(body.get("poll_after_ms") or 1000)
+
+    def _parsed(self, raw: list[Any]) -> list[RolloutRequest]:
         # Each leased rollout is parsed ON ITS OWN. One malformed item used to
         # raise out of the whole claim, so every rollout in the batch -- the
         # well-formed ones included -- sat leased by a worker that never saw
@@ -447,7 +466,7 @@ class AttachTransport:
                 parsed.append(RolloutRequest.from_wire(item))
             except ContractViolation as exc:
                 self._give_back_unparseable(item, exc)
-        return parsed, poll_after
+        return parsed
 
     def _give_back_unparseable(self, item: Any, exc: ContractViolation) -> None:
         """Abandon a claimed rollout this SDK could not read, when it can at
@@ -739,6 +758,26 @@ class AttachTransport:
             },
             idempotency_key=f"abandon-{rollout.rollout_id}",
         )
+
+
+#: A claim answered 429 with no usable backoff waits this long: an empty
+#: claim's own ``poll_after_ms`` fallback above.
+_CLAIM_BACKOFF_FALLBACK_MS = 1000
+
+
+def claim_backoff_ms(exc: TransportError) -> int:
+    """How long a claim answered 429 waits: the body's ``poll_after_ms``
+    (the server's jittered window, exact to the millisecond), else its
+    ``Retry-After``, each capped as every backoff is (``_http``)."""
+    from ._http import _MAX_BACKOFF_S  # noqa: PLC0415
+
+    detail = (exc.body or {}).get("detail") if isinstance(exc.body, dict) else None
+    hint = detail.get("poll_after_ms") if isinstance(detail, dict) else None
+    if isinstance(hint, (int, float)) and not isinstance(hint, bool) and hint > 0:
+        return int(min(float(hint), _MAX_BACKOFF_S * 1000))
+    if exc.retry_after_s is not None:
+        return int(exc.retry_after_s * 1000)
+    return _CLAIM_BACKOFF_FALLBACK_MS
 
 
 def sleep_ms(ms: int) -> None:

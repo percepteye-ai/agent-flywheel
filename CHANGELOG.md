@@ -5,6 +5,24 @@ What changed in `agent-flywheel`, by release. The Node SDK,
 ships the same version number in the same release. Commit hashes are this
 repository's.
 
+## 0.6.2
+
+A claim answered 429 is backpressure, not a failure. Both SDKs, same rule.
+
+### Changed
+
+- **A 429 on claim is an empty batch with the server's window** (Python
+  `AttachTransport.claim`, Node `transport.claim`). Mission Control now holds
+  an agent's running episodes at what the serving model's live load allows
+  and answers a claim over that width `429` with a jittered `Retry-After`
+  and the exact window as `detail.poll_after_ms` (2026-12-03: τ³ af741d33
+  claimed 48 episodes against a KV pool measured for 32). The claim returns
+  no work at once and the loop waits that window while it harvests finished
+  rollouts; before, the client slept inside the claim, retried it in place
+  up to four times, then reported `claim_failed`. Never counted toward the
+  delivery brake. Backward-compatible: a control plane that never answers
+  429 sees no change.
+
 ## 0.6.1
 
 A run cancelled under the flywheel no longer stops it claiming. Both SDKs,

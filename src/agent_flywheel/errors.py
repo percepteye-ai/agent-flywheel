@@ -129,11 +129,15 @@ class TransportError(FlywheelError):
 
     def __init__(self, message: str, *, status_code: int | None = None,
                  ambiguous: bool = False,
-                 body: dict[str, Any] | None = None) -> None:
+                 body: dict[str, Any] | None = None,
+                 retry_after_s: float | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.ambiguous = ambiguous
         self.body = body
+        #: The server's ``Retry-After`` on a 429 handed back unretried
+        #: (``retry_rate_limited=False``), capped as every backoff is.
+        self.retry_after_s = retry_after_s
 
 
 class LeaseLost(TransportError):
