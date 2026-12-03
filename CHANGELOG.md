@@ -5,6 +5,19 @@ What changed in `agent-flywheel`, by release. The Node SDK,
 ships the same version number in the same release. Commit hashes are this
 repository's.
 
+## 0.6.3
+
+### Fixed
+
+- **The gateway relay no longer prints a traceback when an episode hangs up
+  first** (Python `gateway_relay`; the Node relay already passed these
+  silently and now has a test holding it there). An episode whose own
+  call timeout fired before a slow gateway answer arrived left the relay
+  writing to, or reading from, a closed socket: socketserver printed a
+  `BrokenPipeError`/`ConnectionResetError` traceback per request,
+  which read as an agent hang (τ³, 2026-12-03). It is now one log line; the
+  answer had no reader either way.
+
 ## 0.6.2
 
 A claim answered 429 is backpressure, not a failure. Both SDKs, same rule.

@@ -36,6 +36,7 @@ import dataclasses
 import http.client
 import http.server
 import json
+import logging
 import os
 import secrets
 import socketserver
@@ -46,6 +47,8 @@ import urllib.parse
 import urllib.request
 from collections.abc import Iterator
 from typing import Any
+
+_log = logging.getLogger(__name__)
 
 __all__ = [
     "RELAY_ENV",
@@ -93,6 +96,23 @@ class _Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
     relay: GatewayRelay
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        """An agent that hung up first -- its own call timeout fired before a
+        slow gateway answered -- leaves the relay writing to, or reading the
+        next request from, a closed socket. Nobody is left to answer: one
+        line, not socketserver's traceback per request (τ³ 2026-12-03, a log
+        of BrokenPipe tracebacks read as an agent hang). Anything else keeps
+        the default report."""
+        import sys
+
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError)):
+            _log.info("gateway relay: the agent at %s closed its connection "
+                      "before its answer was written (%s)",
+                      client_address, type(exc).__name__)
+            return
+        super().handle_error(request, client_address)
 
 
 class GatewayRelay:

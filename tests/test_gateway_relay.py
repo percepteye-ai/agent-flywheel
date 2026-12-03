@@ -14,6 +14,7 @@ import socket
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from types import SimpleNamespace
 
@@ -218,3 +219,37 @@ def test_switched_off_or_behind_a_proxy_the_direct_address_is_used(monkeypatch):
     monkeypatch.delenv("no_proxy", raising=False)
     RolloutRunner.run_one(fake, _rollout("https://mc.example/api/r/rl_x"))
     assert seen == ["http://mc.example/api/r/rl_x", "https://mc.example/api/r/rl_x"]
+
+
+def test_an_agent_that_hangs_up_first_costs_one_line_not_a_traceback(relay, capfd, caplog):
+    """The episode's own call timeout fires before a slow gateway answers;
+    the relay then writes to a closed socket. One log line, no
+    socketserver traceback (τ³ 2026-12-03: a log of BrokenPipe tracebacks
+    read as an agent hang). Mutation: drop the except in ``do_GET`` -> red."""
+    import logging
+    import struct
+
+    up = _Upstream([(200, "application/json", b"x" * 65536)])
+    orig = up.server.RequestHandlerClass.do_POST
+
+    def slow(handler):
+        time.sleep(0.5)
+        orig(handler)
+
+    up.server.RequestHandlerClass.do_POST = slow
+    # The stand-in gateway's own reset when the relay drops its side is not
+    # what is under test: only the relay's report is.
+    up.server.handle_error = lambda *a: None
+    try:
+        url = urllib.parse.urlsplit(relay.route(up.url) + "/chat/completions")
+        caplog.set_level(logging.INFO, logger="agent_flywheel.gateway_relay")
+        s = socket.create_connection((url.hostname, url.port))
+        s.sendall(f"POST {url.path} HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{{}}".encode())
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        s.close()  # RST: the agent is gone
+        time.sleep(1.5)
+        err = capfd.readouterr().err
+        assert "Traceback" not in err and "BrokenPipe" not in err, err
+        assert any("closed" in r.getMessage() for r in caplog.records)
+    finally:
+        up.close()
