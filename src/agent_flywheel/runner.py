@@ -528,7 +528,8 @@ _LIVE_LEASE_HOLDERS_LOCK = threading.Lock()
 
 #: Consecutive PERMANENT refusals before the loop stops claiming. Counts only
 #: the terminal 4xx branch -- never 408/429/5xx/network, which recover on their
-#: own -- and resets on the first success. Three, because one is a bad payload
+#: own, and never a 409, which is one rollout's state (:func:`_counts_toward_brake`)
+#: -- and resets on the first delivery, a recorded late report included. Three, because one is a bad payload
 #: and three in a row is a configuration that will refuse the next thousand
 #: too: "every rollout since 2026-09-10" becomes one rollout and a named error.
 _PERMANENT_REFUSAL_LIMIT = 3
@@ -546,6 +547,45 @@ _PERMANENT_REFUSAL_LIMIT = 3
 #: once its lease is reaped -- so the one status that guaranteed the row was
 #: unrecoverable also guaranteed the bytes were destroyed.
 _REDELIVERY_CANNOT_FIX = frozenset({400, 404, 409, 410, 422})
+
+
+#: A report the rollout was no longer open to: the control plane answers 409
+#: ``{"error": "late_report", "recorded": true}`` when it KEPT the result on
+#: the row (the run was cancelled or the rollout already closed), and
+#: ``recorded: false`` when it dropped it (past its per-rollout cap).
+_LATE_REPORT = "late_report"
+
+
+def _refusal_fields(exc: TransportError) -> dict[str, Any]:
+    """The refusal's own fields from the answer's body (FastAPI nests them
+    under ``detail``), or ``{}``."""
+    body = getattr(exc, "body", None)
+    if not isinstance(body, dict):
+        return {}
+    detail = body.get("detail")
+    return detail if isinstance(detail, dict) else body
+
+
+def _recorded_late_report(exc: TransportError) -> bool:
+    """Whether the control plane KEPT this result as a late report: a
+    DELIVERED outcome -- the work is on the row, it just did not count --
+    never a refusal."""
+    fields = _refusal_fields(exc)
+    return (getattr(exc, "status_code", None) == 409
+            and fields.get("error") == _LATE_REPORT
+            and fields.get("recorded") is True)
+
+
+def _counts_toward_brake(exc: TransportError) -> bool:
+    """Whether a refusal counts toward :data:`_PERMANENT_REFUSAL_LIMIT`: a
+    permanent refusal that says something about THIS FLYWHEEL'S
+    CONFIGURATION, which every next delivery will hit too. Never a 409: it
+    is about one rollout's state -- a run cancelled under it (``late_report``),
+    a different result already landed (``result_conflict``) -- and says
+    nothing about the next rollout, exactly as a lost lease (410) does not.
+    Cancelling one run must not stop the fleet claiming the next (τ³ 2b732c55,
+    2026-12-02: its cancel's late reports stopped both agent processes)."""
+    return _is_permanent_refusal(exc) and getattr(exc, "status_code", None) != 409
 
 
 def _is_permanent_refusal(exc: TransportError) -> bool:
@@ -2755,6 +2795,21 @@ class RolloutRunner:
             )
             return False
         except TransportError as exc:
+            if _recorded_late_report(exc):
+                # DELIVERED: the control plane kept it on the row (the run was
+                # cancelled, or the rollout had closed). Nothing to resend and
+                # nothing wrong with this flywheel: settled like a delivery,
+                # and the brake starts over as on any delivery.
+                self._permanent_refusals = 0
+                self._settle(path, record, delivered=True, retire=None)
+                self._emit("rollout_reported", {
+                    "rollout_id": rollout_id, "grade": None, "duplicate": False,
+                    "late_report": True,
+                    "exclusion": (record.get("result") or {}).get(
+                        "exclusion", {}).get("reason"),
+                    "attempts": record["attempts"],
+                })
+                return True
             permanent = _is_permanent_refusal(exc)
             status = getattr(exc, "status_code", None)
             # RETIRED, NEVER DESTROYED. This used to unlink the file for every
@@ -2777,7 +2832,8 @@ class RolloutRunner:
                 path, record, delivered=False, retire=retire, refused=permanent,
             )
             if permanent:
-                self._permanent_refusals += 1
+                if _counts_toward_brake(exc):
+                    self._permanent_refusals += 1
                 self._emit("outcome_undeliverable", {
                     "rollout_id": rollout_id, "status": status, "error": str(exc),
                     "path": str(kept),

@@ -311,7 +311,7 @@ class ControlPlaneClient:
                 # ``LeaseLost`` has always carried ``statusCode: 410``.
                 raise LeaseLost(_detail(resp) or "lease lost",
                                 status_code=resp.status_code,
-                                ambiguous=ambiguous)
+                                ambiguous=ambiguous, body=_json_object(resp))
             ambiguous = ambiguous or _may_have_performed(resp.status_code)
 
             if resp.status_code == 429 or (
@@ -332,6 +332,7 @@ class ControlPlaneClient:
                     f"{method} {path} -> HTTP {resp.status_code}: {_detail(resp)}",
                     status_code=resp.status_code,
                     ambiguous=ambiguous,
+                    body=_json_object(resp),
                 )
 
             if not resp.content:
@@ -381,6 +382,15 @@ def _backoff(attempt: int) -> float:
     flywheels that all retry on the same schedule reconverges into the spike
     that caused the backoff."""
     return random.uniform(0.0, min(_MAX_BACKOFF_S, 0.5 * (2 ** (attempt - 1))))
+
+
+def _json_object(resp: httpx.Response) -> dict[str, Any] | None:
+    """The answer's JSON object, or ``None`` for anything else."""
+    try:
+        body = resp.json()
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else None
 
 
 def _detail(resp: httpx.Response) -> str:

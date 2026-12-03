@@ -12,6 +12,8 @@ which biases every other member's score.
 """
 from __future__ import annotations
 
+from typing import Any
+
 __all__ = [
     "ConfigurationError",
     "ContractViolation",
@@ -118,13 +120,20 @@ class TransportError(FlywheelError):
     attempt was never sent may have landed on the first, and the message names
     the last one alone. A caller about to tell someone "that did not happen"
     asks this.
+
+    ``body`` is the control plane's answer, parsed, when it answered with a
+    JSON object (``None`` otherwise): what a caller reads a refusal's own
+    fields from -- a ``late_report``'s ``recorded`` above all -- instead of
+    parsing the message.
     """
 
     def __init__(self, message: str, *, status_code: int | None = None,
-                 ambiguous: bool = False) -> None:
+                 ambiguous: bool = False,
+                 body: dict[str, Any] | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.ambiguous = ambiguous
+        self.body = body
 
 
 class LeaseLost(TransportError):
