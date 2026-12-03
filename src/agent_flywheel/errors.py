@@ -154,8 +154,10 @@ class LeaseLost(TransportError):
     """
 
     def __init__(self, message: str, *, status_code: int | None = 410,
-                 ambiguous: bool = False) -> None:
-        super().__init__(message, status_code=status_code, ambiguous=ambiguous)
+                 ambiguous: bool = False,
+                 body: dict[str, Any] | None = None) -> None:
+        super().__init__(message, status_code=status_code, ambiguous=ambiguous,
+                         body=body)
 
 
 class ModeNotAvailable(ConfigurationError):
