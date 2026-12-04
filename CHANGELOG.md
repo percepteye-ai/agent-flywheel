@@ -5,6 +5,33 @@ What changed in `agent-flywheel`, by release. The Node SDK,
 ships the same version number in the same release. Commit hashes are this
 repository's.
 
+## 0.6.4
+
+Folds in 0.6.3 (never tagged). Both SDKs, same fix.
+
+### Fixed
+
+- **An episode that hangs up on a gateway that never answers no longer
+  leaks descriptors** (Python `gateway_relay`, Node `gateway-relay.js`).
+  The relay waits on the gateway without a timeout, so when an agent gave
+  up on a call -- its own call timeout, or killed at the episode's end --
+  and the gateway never answered, the relay kept the agent's socket, the
+  gateway's socket and (Python) a thread for the life of the process. Found
+  looking for why tau3-po-agent (0.6.1, concurrency 48) reached 1,013 of 1,024 descriptors
+  in 35 h, then 96 episodes died `flywheel_crash: OSError: [Errno 24] Too
+  many open files`. Which descriptors prod held was not yet read when this
+  shipped. The relay now ends a call whose agent has hung up, and
+  (Python) closes a kept-alive connection idle for 75 s, the edge's own
+  keep-alive. Reproduced before the fix: 2 descriptors held per hung-up
+  call, never released.
+
+### Added
+
+- **Every heartbeat carries a `process` gauge**: `open_fds`, `fd_limit`
+  and `threads` (each where the platform can read it), and the SDK logs a
+  warning once open descriptors pass 80% of the limit, so running out is
+  seen before it costs episodes.
+
 ## 0.6.3
 
 ### Fixed

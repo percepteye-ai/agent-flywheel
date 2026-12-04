@@ -223,3 +223,21 @@ class SlowAfterPolicyCalls:
 
 def build_slow_after_policy_calls() -> SlowAfterPolicyCalls:
     return SlowAfterPolicyCalls()
+
+
+class HangsOnTheGateway:
+    """Calls the rollout's gateway and waits on an answer that never comes:
+    killed at its timeout, it hangs up on the relay mid-call."""
+
+    def invoke(self, task: str) -> str:
+        import urllib.request
+
+        req = urllib.request.Request(
+            os.environ["OPENAI_BASE_URL"].rstrip("/") + "/chat/completions",
+            data=b"{}", method="POST", headers={"Content-Type": "application/json"})
+        urllib.request.urlopen(req, timeout=600).read()
+        return "should never be reported"
+
+
+def build_hangs_on_the_gateway() -> HangsOnTheGateway:
+    return HangsOnTheGateway()

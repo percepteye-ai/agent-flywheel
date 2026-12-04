@@ -39,6 +39,8 @@ import json
 import logging
 import os
 import secrets
+import select
+import socket
 import socketserver
 import ssl
 import threading
@@ -74,6 +76,12 @@ _HOP_BY_HOP = frozenset({
     "te", "trailers", "transfer-encoding", "upgrade", "host",
 })
 _CHUNK = 64 * 1024
+#: How long an agent's kept-alive connection may sit idle between requests
+#: before the relay closes it -- the edge's own keep-alive (nginx's 75 s
+#: default), which every agent client already copes with.
+IDLE_KEEPALIVE_S = 75.0
+#: How often a call in flight checks that the agent is still there.
+_WATCH_S = 0.5
 
 
 def enabled(env: Any = None) -> bool:
@@ -211,6 +219,11 @@ def _absent(status: int, body: bytes, content_type: str) -> bool:
 class _Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server: _Server
+    #: An idle kept-alive connection is closed after this (socketserver sets
+    #: it on the agent's socket): one an agent never closes -- a model client
+    #: per episode, never closed, in an in-process agent -- otherwise holds a
+    #: descriptor and a thread here for the life of the process.
+    timeout = IDLE_KEEPALIVE_S
 
     def log_message(self, *_args: Any) -> None:  # requests are not logged
         return
@@ -260,13 +273,17 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         last: tuple[int, bytes, str] | None = None
         while True:
             conn = None
+            watch = None
             try:
                 conn = _connection(target)
+                watch = _Abandoned.watch(self.connection, conn)
                 conn.request(self.command, path, body=body or None, headers=headers)
                 resp = conn.getresponse()
             except (OSError, http.client.HTTPException) as exc:
                 if conn is not None:
                     conn.close()
+                if watch is not None and watch.stop():
+                    return  # the agent hung up: nobody to answer
                 last = (502, json.dumps({
                     "error": "gateway_unreachable",
                     "detail": f"the rollout's gateway did not answer: {exc!r}",
@@ -274,8 +291,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             else:
                 content_type = resp.getheader("Content-Type") or ""
                 if resp.status in _RETRY_STATUSES:
-                    data = resp.read()
-                    conn.close()
+                    try:
+                        data = resp.read()
+                    finally:
+                        conn.close()
+                        abandoned = watch.stop()
+                    if abandoned:
+                        return
                     if not _absent(resp.status, data, content_type):
                         self._send(resp.status, resp.getheaders(), data)
                         return
@@ -285,6 +307,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         self._stream(resp)
                     finally:
                         conn.close()
+                        watch.stop()
                     return
             if relay._clock() + wait > give_up_at:
                 status, data, content_type = last
@@ -332,6 +355,72 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if length is None:
             self.wfile.write(b"0\r\n\r\n")
             self.wfile.flush()
+
+
+class _Abandoned:
+    """Ends a call in flight that nobody is waiting for any more.
+
+    The relay waits on the gateway without a timeout (a generation takes as
+    long as it takes; the agent's own client bounds the call). So when the
+    agent hangs up first -- its call timeout fired, or its process was killed
+    at the episode's end -- and the gateway never answers, the relay's thread
+    sat on that answer forever, holding the agent's socket, the gateway's
+    socket and a thread: a descriptor leak that grows by one hung call at a
+    time until the process cannot open a file (tau3-po-agent, 2026-12-04:
+    1,013 of 1,024 descriptors, then ``EMFILE`` on 96 episodes).
+
+    While the call is in flight this watches the agent's socket; when the
+    agent has hung up (it reads EOF or errors) it shuts the gateway's socket,
+    which ends the relay's blocked read. A rollout that ends kills its agent,
+    so that is a hang-up too."""
+
+    def __init__(self, client: socket.socket, upstream: socket.socket) -> None:
+        self._client = client
+        self._upstream = upstream
+        self._done = threading.Event()
+        self.fired = False
+        self._thread = threading.Thread(
+            target=self._run, name="agent-flywheel-relay-watch", daemon=True)
+
+    @classmethod
+    def watch(cls, client: socket.socket,
+              conn: http.client.HTTPConnection) -> _Abandoned:
+        w = cls(client, conn.sock)
+        w._thread.start()
+        return w
+
+    def _agent_gone(self) -> bool:
+        try:
+            readable, _, _ = select.select([self._client], [], [], _WATCH_S)
+        except (OSError, ValueError):
+            return True
+        if not readable:
+            return False
+        try:
+            # Nothing the agent sends mid-call is ours to read: EOF or an
+            # error is a hang-up; anything else waits for the next request.
+            return self._client.recv(1, socket.MSG_PEEK) == b""
+        except BlockingIOError:
+            return False
+        except OSError:
+            return True
+
+    def _run(self) -> None:
+        while not self._done.is_set():
+            if self._agent_gone():
+                if self._done.is_set():
+                    return
+                self.fired = True
+                _log.info("gateway relay: ending a call whose agent hung up "
+                          "before the gateway answered")
+                with contextlib.suppress(OSError):
+                    self._upstream.shutdown(socket.SHUT_RDWR)
+                return
+
+    def stop(self) -> bool:
+        """Stops watching; whether the call was ended for nobody."""
+        self._done.set()
+        return self.fired
 
 
 def _connection(target: urllib.parse.SplitResult) -> http.client.HTTPConnection:

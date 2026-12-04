@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import os
 import threading
 import time
 import uuid
@@ -184,6 +186,48 @@ def declared_rulebook(rules: Any) -> RulebookRequest | None:
         return RulebookRequest(rules)
     except ContractViolation as exc:
         raise ConfigurationError(str(exc)) from None
+
+
+_log = logging.getLogger(__name__)
+
+#: The share of this process's descriptor limit past which every beat warns.
+DESCRIPTORS_HIGH_SHARE = 0.8
+
+
+def process_gauges() -> dict[str, int]:
+    """This serving process's open descriptors, its descriptor limit and its
+    thread count, as each beat reports them (``process`` on
+    ``POST /rollouts/{id}/heartbeat``): the warning that comes before
+    ``EMFILE``. tau3-po-agent, 2026-12-04, reached 1,013 of 1,024 open
+    descriptors in 35 h, and then 96 episodes died with ``Too many open
+    files`` and nothing had said it was coming. A gauge this platform cannot
+    read is left out."""
+    out: dict[str, int] = {"threads": threading.active_count()}
+    for fd_dir in ("/proc/self/fd", "/dev/fd"):
+        try:
+            # Less the one descriptor listing the directory opens.
+            out["open_fds"] = max(0, len(os.listdir(fd_dir)) - 1)
+            break
+        except OSError:
+            continue
+    try:
+        import resource
+
+        soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+        if soft != resource.RLIM_INFINITY and soft > 0:
+            out["fd_limit"] = int(soft)
+    except (ImportError, OSError, ValueError):
+        pass
+    return out
+
+
+def _warn_if_descriptors_high(gauges: dict[str, int]) -> None:
+    used, limit = gauges.get("open_fds"), gauges.get("fd_limit")
+    if used is not None and limit and used >= DESCRIPTORS_HIGH_SHARE * limit:
+        _log.warning(
+            "agent-flywheel: this process holds %d open descriptors of its "
+            "limit of %d (%d threads); at the limit every new episode fails "
+            "with 'Too many open files'", used, limit, gauges.get("threads", 0))
 
 
 @runtime_checkable
@@ -516,6 +560,9 @@ class AttachTransport:
         }
         if progress:
             payload["progress"] = progress
+        gauges = process_gauges()
+        payload["process"] = gauges
+        _warn_if_descriptors_high(gauges)
         rid = _path_segment(rollout.rollout_id, "rollout_id")
         body = self._c.request(
             "POST", f"/rollouts/{rid}/heartbeat", json_body=payload,
