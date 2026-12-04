@@ -816,7 +816,7 @@ def claim_backoff_ms(exc: TransportError) -> int:
     """How long a claim answered 429 waits: the body's ``poll_after_ms``
     (the server's jittered window, exact to the millisecond), else its
     ``Retry-After``, each capped as every backoff is (``_http``)."""
-    from ._http import _MAX_BACKOFF_S  # noqa: PLC0415
+    from ._http import _MAX_BACKOFF_S
 
     detail = (exc.body or {}).get("detail") if isinstance(exc.body, dict) else None
     hint = detail.get("poll_after_ms") if isinstance(detail, dict) else None
