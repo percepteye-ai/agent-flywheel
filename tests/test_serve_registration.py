@@ -293,3 +293,24 @@ def test_a_command_entrypoint_registers_the_isolation_it_runs_with(captured):
     registration reported the argument instead of what the runner does."""
     spec = captured(["python", "my_agent.py"], isolation="inprocess")
     assert spec["isolation"] == "subprocess"
+
+
+def test_the_agents_own_code_reaches_registration_never_the_sdk_release(
+    captured, monkeypatch,
+):
+    """``agent_code_sha256``: the entrypoint's module tree (``agent_code``),
+    the same digest on another SDK release or serving width (tau3 de45f949,
+    2026-12-04). Mutations: drop it from the payload, or fold the SDK
+    release into it -> red."""
+    one = captured("tests.fixtures_agent:build", isolation="inprocess")
+    assert re.fullmatch(r"[0-9a-f]{64}", one["agent_code_sha256"])
+    monkeypatch.setattr(fw, "__version__", "9.9.9")
+    two = captured("tests.fixtures_agent:build", isolation="subprocess",
+                   concurrency=4)
+    assert two["sdk"] != one["sdk"]
+    assert two["agent_code_sha256"] == one["agent_code_sha256"]
+
+
+def test_a_command_whose_code_cannot_be_found_sends_no_code_digest(captured):
+    spec = captured(["/bin/echo", "--serve"])
+    assert "agent_code_sha256" not in spec

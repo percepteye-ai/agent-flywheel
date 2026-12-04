@@ -1438,6 +1438,16 @@ def serve(
     if runner.execution_sha256 is not None:
         payload["agent_execution_sha256"] = runner.execution_sha256
 
+    # The agent's OWN code (``agent_code``): its entrypoint module tree,
+    # never the SDK release or how widely it is served -- the member of a
+    # measurement's identity that the description cannot see. Sent only when
+    # it could be taken; the artifacts it writes are not its code.
+    from .agent_code import agent_code_sha256
+
+    code_sha = agent_code_sha256(runner, exclude=[adir])
+    if code_sha is not None:
+        payload["agent_code_sha256"] = code_sha
+
     registered = tr.register(payload)
     # Practice takes two switches: this process's mode (training, or we would
     # not be here) and Mission Control's "Allow practice runs". The control
