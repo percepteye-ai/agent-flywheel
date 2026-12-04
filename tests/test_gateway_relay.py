@@ -250,6 +250,13 @@ def test_an_agent_that_hangs_up_first_costs_one_line_not_a_traceback(relay, capf
         time.sleep(1.5)
         err = capfd.readouterr().err
         assert "Traceback" not in err and "BrokenPipe" not in err, err
-        assert any("closed" in r.getMessage() for r in caplog.records)
+        # Reported in a line, not a traceback, by whichever side notices: the
+        # hang-up watch ending the call ("agent hung up"; alone on Linux CI,
+        # 2026-12-04) and/or the relay's write to the closed socket ("closed
+        # its connection"; macOS logs both).
+        said = [r.getMessage() for r in caplog.records
+                if "closed its connection" in r.getMessage()
+                or "agent hung up" in r.getMessage()]
+        assert said, [r.getMessage() for r in caplog.records]
     finally:
         up.close()
