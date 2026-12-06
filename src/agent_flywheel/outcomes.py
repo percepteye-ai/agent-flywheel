@@ -318,6 +318,7 @@ def record_tool_call(
     agent_name: str | None = None,
     tool_call_id: str | None = None,
     entity_ids: dict[str, str] | None = None,
+    read_only: bool | None = None,
 ) -> None:
     """Record one executed tool call against the current rollout.
 
@@ -328,6 +329,11 @@ def record_tool_call(
     denial that the API returns as HTTP 200 is
     ``outcome="failed", status_code=200``. Reading the status alone would score
     that refused write as a landed mutation.
+
+    ``read_only`` says whether THIS call changed nothing (``True``) or may
+    have changed state (``False``): the effect of the operation that ran, which
+    a generic dispatcher tool's name cannot say. Leave it out when you do not
+    know; an unstated call is classified from its name.
 
     ``entity_ids`` names the entity a WRITE produced -- ``{"id": "10001"}``.
     Pass it when you know it; otherwise it is read out of ``output`` and the
@@ -356,6 +362,7 @@ def record_tool_call(
         agent_name=agent_name,
         tool_call_id=tool_call_id,
         entity_ids=ids,
+        read_only=read_only,
     )
     # Project into the customer's own traces BEFORE the write, so a rollout
     # with no trajectory directory still shows up in their telemetry.
@@ -1027,6 +1034,7 @@ class Trajectory:
                         agent_name=d.get("agent_name"),
                         tool_call_id=d.get("tool_call_id"),
                         entity_ids=d.get("entity_ids") or {},
+                        read_only=d.get("read_only"),
                     )
                 except (ValueError, TypeError, KeyError, AttributeError,
                         ContractViolation):

@@ -631,10 +631,23 @@ class ToolCallOutcome:
     #: Empty means no identity evidence, which is an abstention rather than a
     #: failure -- exactly the rule ``unknown`` follows.
     entity_ids: dict[str, str] = field(default_factory=dict)
+    #: Whether THIS call changed nothing (``True``) or may have changed state
+    #: (``False``), as the agent knows it for the call it executed: the effect
+    #: of the operation that actually ran. A generic dispatcher tool
+    #: (``call_tool(name=..., args=...)``) is a read on one call and a write
+    #: on the next, which no tool-level declaration can say. ``None`` means
+    #: unstated: the control plane classifies the call from its name, and a
+    #: call it cannot prove is a read is treated as a write. It says nothing
+    #: about whether the call WORKED -- that is ``outcome``.
+    read_only: bool | None = None
 
     def __post_init__(self) -> None:
         if not self.name or not isinstance(self.name, str):
             raise ContractViolation("ToolCallOutcome.name must be a non-empty string")
+        if self.read_only is not None and not isinstance(self.read_only, bool):
+            raise ContractViolation(
+                f"ToolCallOutcome.read_only must be true, false or None, "
+                f"got {self.read_only!r}")
         if self.outcome not in _VALID_OUTCOMES:
             raise ContractViolation(
                 f"ToolCallOutcome.outcome must be one of {_VALID_OUTCOMES}, "
@@ -715,6 +728,8 @@ class ToolCallOutcome:
         # evidence capable of turning an honest `unknown` into an honest `ok`.
         if self.entity_ids:
             d["entity_ids"] = dict(self.entity_ids)
+        if self.read_only is not None:
+            d["read_only"] = self.read_only
         return d
 
 

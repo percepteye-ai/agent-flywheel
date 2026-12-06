@@ -183,6 +183,8 @@ def _tool_call(call: Any) -> dict[str, Any]:
             out[dst] = value
     if getattr(call, "entity_ids", None):
         out["entity_ids"] = dict(call.entity_ids)
+    if isinstance(getattr(call, "read_only", None), bool):
+        out["read_only"] = call.read_only
     return out
 
 

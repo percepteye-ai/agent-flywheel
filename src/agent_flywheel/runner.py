@@ -3800,6 +3800,7 @@ def _output_from_wire(d: dict[str, Any]) -> RolloutOutput:
                 # its own tool calls resolved the identity in the child; the
                 # parent must not be where that evidence is quietly lost.
                 entity_ids=t.get("entity_ids") or {},
+                read_only=t.get("read_only"),
             )
             for t in tcs
         ]

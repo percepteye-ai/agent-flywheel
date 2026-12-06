@@ -91,6 +91,13 @@
             ]
           },
           "description": "Identity the write produced, filed under the field it came from. Present so the entity can be found again later without retaining the response body. High-entropy fields only: a low-entropy value a different entity shares by coincidence identifies the wrong resource. Absent or empty means no identity evidence, which is an abstention and never a failure."
+        },
+        "read_only": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether THIS call changed nothing (true) or may have changed state (false), as the agent knows it for the call it executed -- the effect of the operation the call actually ran, which a generic dispatcher tool's name cannot say. Absent/null means unstated: the control plane classifies the call from its name, and a call it cannot prove is a read is treated as a write. A declaration of effect, never of outcome: it says nothing about whether the call worked."
         }
       },
       "allOf": [

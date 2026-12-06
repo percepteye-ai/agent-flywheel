@@ -123,6 +123,7 @@ def record_tool_call(
     agent_name: str | None = None,
     tool_call_id: str | None = None,
     entity_ids: dict[str, str] | None = None,
+    read_only: bool | None = None,
 ) -> None: ...
 ```
 
@@ -133,6 +134,7 @@ def record_tool_call(
 | `agent_name` | which agent in a multi-agent system made the call. `None` is *unattributed*, **not** a claim that one agent made everything |
 | `tool_call_id` | the id the **model** assigned — LangChain `ToolMessage.tool_call_id`, ADK `function_call_id`, OpenAI `tool_calls[].id`. The join key back to the completion that emitted it: no clocks, survives concurrent tools |
 | `entity_ids` | the identity a write produced — see below |
+| `read_only` | what **this call** did: `True` it changed nothing, `False` it may have changed state. Leave it out when you do not know; the call is then classified by its tool's declaration or its name, and one that cannot be shown to be a read is treated as a write. State it when one tool both reads and writes (`call_tool(name=..., args=...)`): only the call knows which it was. A successful read earns credit for the step; a write earns it only against a reference the task provides |
 
 **Outside a rollout it is a no-op**, so the call can sit in a production code path unconditionally.
 
