@@ -35,8 +35,9 @@ import inspect
 import json
 import os
 import shlex
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 __all__ = [
     "CODE_SUFFIXES", "MAX_BYTES", "MAX_FILES", "PROJECT_MARKERS",

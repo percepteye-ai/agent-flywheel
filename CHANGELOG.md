@@ -5,6 +5,45 @@ What changed in `agent-flywheel`, by release. The Node SDK,
 ships the same version number in the same release. Commit hashes are this
 repository's.
 
+## 0.6.5
+
+Both SDKs, same changes.
+
+### Added
+
+- **A tool call can state its own effect: `read_only`**
+  (`record_tool_call(..., read_only=True)`, `ToolCallOutcome.read_only`;
+  Node `recordToolCall({ ..., readOnly: true })`). `True` the call changed
+  nothing, `False` it may have changed state; left out, the call is
+  classified by its tool's declaration or its name, and one that cannot be
+  shown to be a read is treated as a write. A tool that both reads and
+  writes (`call_tool(name=..., args=...)`) can only be classified by the
+  call. Carried on the wire, the trajectory file, the export and the
+  published schema (`ToolCallRecord.read_only`); a value that is not a
+  boolean is refused. (5745712)
+- **Registration sends `agent_code_sha256`**: the digest of the agent's own
+  code (its entrypoint's module tree: source and prompt templates, with
+  manifests, installed code, environments and the SDK itself left out).
+  Mission Control keys a measurement of the agent on it, so the same agent
+  served by a newer SDK release or at another concurrency is still the same
+  agent. Absent when the entrypoint's file cannot be found or the tree is too
+  large; Mission Control then keys the agent by its description alone, as
+  before. (76e632b)
+
+### Changed
+
+- **Customer contract 1.64.0** (`agent_flywheel.customer_api`, Node
+  `@percepteye/agent-flywheel/customer-api`; was 1.58.0). Two codes a
+  training run is refused or stopped by join `TRAINING_REFUSAL_CODES`:
+  `opsd_arm_refused` (409: the corpus's starting arm was refused by the
+  grader's acceptance rule before the rollout, the platform's to
+  investigate) and `gpu_runtime_params_unread` (500, the platform's: on
+  PerceptEye's GPUs, a model of 4B parameters or more whose host recipe
+  sealed no parameter count). Everything else 1.59.0-1.64.0 added is a
+  response field passed through as returned or a refusal of an operation
+  this SDK does not call. A client of this version needs a server of 1.64.0
+  or later, which `launch.percepteye.ai` serves.
+
 ## 0.6.4
 
 Folds in 0.6.3 (never tagged). Both SDKs, same fix.

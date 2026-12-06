@@ -1,4 +1,4 @@
-"""The customer API reads (contract 1.58.0), case for case with the Node
+"""The customer API reads (contract 1.64.0), case for case with the Node
 SDK's test/customer-api.test.js."""
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ def _client(status, body, calls):
 
 
 def test_pins_contract_and_new_codes():
-    assert CUSTOMER_CONTRACT_VERSION == "1.58.0"
+    assert CUSTOMER_CONTRACT_VERSION == "1.64.0"
     assert ATTACK_REFUSAL_CODES == (
         "attack_set_is_sealed",
         "attack_resistance_measuring",
@@ -63,7 +63,8 @@ def test_pins_contract_and_new_codes():
         "base_model_unresolvable", "destination_algorithm_unsupported",
         "provider_checkpoint_not_owned", "hillclimb_start_invalid",
         "base_merge_failed", "authority_ruling_requires_org_admin",
-        "opsd_base_needs_dequantization")
+        "opsd_base_needs_dequantization", "opsd_arm_refused",
+        "gpu_runtime_params_unread")
     assert RUN_LIST_REFUSAL_CODES == (
         "launch_uri_outside_org", "run_page_too_deep",
         "launch_input_requires_platform_operator",
@@ -313,6 +314,13 @@ def test_refusal_codes_are_the_control_planes():
                 # 1.58.0: a base the GPU host trains only once dequantized,
                 # reached before its conversion.
                 "opsd_base_needs_dequantization": 409,
+                # 1.62.0, 1.63.0: a training run refused or stopped by the
+                # grader's arm acceptance, or by a GPU recipe with no
+                # parameter count. 1.60.0's and 1.64.0's codes are answered
+                # by operations this SDK does not call (keeping a
+                # checkpoint, a logprob replay, a promotion).
+                "opsd_arm_refused": 409,
+                "gpu_runtime_params_unread": 500,
                 }
     known = (RUN_LIST_REFUSAL_CODES + PROMPT_RUN_REFUSAL_CODES
              + ATTACK_REFUSAL_CODES + CYBER_REFUSAL_CODES + TRAINING_REFUSAL_CODES

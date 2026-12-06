@@ -1,4 +1,4 @@
-"""Reads of the customer-automation API (customer contract 1.58.0).
+"""Reads of the customer-automation API (customer contract 1.64.0).
 
 The rest of this package speaks the agent contract (``flywheel/1``) under
 ``/api/flywheel/v1`` with an agent's ``pefw_`` key. The runs list, training
@@ -63,7 +63,13 @@ __all__ = [
 #: certification's ``statistical_caveat`` and a result's ``promotable``; a
 #: model selection's ``base_treatment``) and one refusal code
 #: (``opsd_base_needs_dequantization``): no read changes shape.
-CUSTOMER_CONTRACT_VERSION = "1.58.0"
+#: 1.59.0-1.64.0 likewise: response fields passed through as returned (a
+#: run's ``base_model_converted_from``, an event's ``line``, the security
+#: readout's paired benchmarks), refusals of operations this SDK does not
+#: call (keeping a checkpoint, a logprob replay, a promotion), and two codes
+#: a training run is refused or stopped by (``opsd_arm_refused``,
+#: ``gpu_runtime_params_unread``, in ``TRAINING_REFUSAL_CODES``).
+CUSTOMER_CONTRACT_VERSION = "1.64.0"
 _MAJOR = CUSTOMER_CONTRACT_VERSION.split(".", 1)[0]
 
 #: Where the customer-automation key is read from when none is passed.
@@ -143,7 +149,12 @@ CYBER_REFUSAL_CODES = (
 #: dequantized, reached before its conversion
 #: (``opsd_base_needs_dequantization``, 409, retryable, the platform's: the
 #: hill climb door converts it first and returns the conversion as the
-#: hill climb's parent) (1.58.0).
+#: hill climb's parent) (1.58.0); the corpus's starting arm refused before
+#: the rollout by the grader's acceptance rule (``opsd_arm_refused``, 409,
+#: the platform's to investigate) (1.62.0); on PerceptEye's GPUs, a model of
+#: 4B parameters or more whose host recipe sealed no parameter count, so the
+#: runtime it trains on cannot be chosen (``gpu_runtime_params_unread``, 500,
+#: the platform's) (1.63.0).
 TRAINING_REFUSAL_CODES = (
     "opsd_prompts_exceed_host",
     "opsd_recipe_tokenizer_hub_unavailable",
@@ -162,6 +173,8 @@ TRAINING_REFUSAL_CODES = (
     "base_merge_failed",
     "authority_ruling_requires_org_admin",
     "opsd_base_needs_dequantization",
+    "opsd_arm_refused",
+    "gpu_runtime_params_unread",
 )
 #: Why a round with your agent is refused before anything is spent (1.51.0;
 #: Mission Control raised each before it published them): its "Allow practice
