@@ -1,6 +1,6 @@
 # Configuration
 
-Every knob is a keyword argument on `serve()` or one of seven environment variables. **Two change what the SDK does** — `PERCEPTEYE_AGENT_MODE` and `PERCEPTEYE_INTROSPECT`. The rest are addresses, credentials and locations.
+Every knob is a keyword argument on `serve()` or one of seven environment variables you set (three more are set by us, for a rollout's child). **Two change what the SDK does** — `PERCEPTEYE_AGENT_MODE` and `PERCEPTEYE_INTROSPECT`. The rest are addresses, credentials and locations.
 
 ## The mode switch
 
@@ -144,6 +144,7 @@ fw.serve(..., on_event=lambda kind, ev: print(kind, ev))
 | `control_plane_url` | `None` | falls back to `PERCEPTEYE_CONTROL_PLANE_URL`, then `https://launch.percepteye.ai/api/flywheel/v1` |
 | `api_key` | `None` | falls back to `PERCEPTEYE_API_KEY`, then to the key `agent-flywheel login` stored for this agent on this control plane; in a terminal with neither, `serve()` offers to create one |
 | `artifacts_dir` | `None` | falls back to `./.percepteye-artifacts`, created if absent |
+| `agent_code_root` | `None` | the directory whose code is this agent; see [the agent's code](#the-agents-code-agent_code_root). Falls back to `PERCEPTEYE_AGENT_CODE_ROOT`, then the nearest project marker above the entrypoint. A path that does not exist raises |
 | `isolation` | `"subprocess"` | or `"inprocess"`; any other value raises |
 | `concurrency` | `1` | rollouts in flight. A single claim asks for at most 16 whatever you set |
 | `rollout_timeout_s` | `None` | an optional local ceiling on one rollout, below the control plane's episode budget |
@@ -183,6 +184,18 @@ unbacked by attested implementation evidence means the key is absent, so OPSD re
 cannot see; it is a digest map, never a place for raw configuration or secrets.
 
 The claim long-poll (`wait_ms`, 25s), the requested lease (`lease_ms`, 30 min) and the HTTP timeout (30s) live on the transport and are **not exposed through `serve()`**.
+
+## The agent's code: `agent_code_root`
+
+Registration sends `agent_code_sha256`, a digest of the code files of the agent this process serves. A measurement of the agent is reused only while that digest is unchanged, so **what counts as the agent's code decides when a measurement goes stale**. Unpinned, it is every code file under the nearest directory above the entrypoint that holds a project marker (`pyproject.toml`, `setup.py`, `setup.cfg`, `package.json`, `.git`), or the installed package's own directory. In a repository whose agent lives in a subdirectory with no marker of its own, that is the whole repository: its tests and data scripts are digested as the agent, and editing one is another agent.
+
+`serve()` says which tree it digested, how the root was decided and how many files it covered, in one line at registration:
+
+```text
+[percepteye] agent code: 412 file(s) under /srv/repo (the nearest directory above the entrypoint holding .git), digested as agent_code_sha256 3f2a9c01be7d. Pin it with agent_code_root= or PERCEPTEYE_AGENT_CODE_ROOT.
+```
+
+Pin the root to the agent's own directory with `serve(agent_code_root="agent/")` or `PERCEPTEYE_AGENT_CODE_ROOT=agent/` (the argument wins; a relative path is read from the working directory). The Node SDK reads the same variable, as its `agentCodeRoot` setting. A pinned root that does not exist raises `ConfigurationError` before anything connects; it is never replaced by a guess. When no digest can be taken, the line says why, and the agent is keyed by its description alone.
 
 ## A Product's workflow rules: `rules=`
 
@@ -308,14 +321,26 @@ def invoke(task: str) -> RolloutOutput:
 | `final_text` | required | what the agent said |
 | `tool_calls` | `None` | **`None` is "not reported"; `[]` is "I observed zero"**, which is a positive claim. Merged with what the trajectory recorded |
 | `tool_calls_omitted_count` | `0` | calls you saw but did not report |
-| `llm_call_count` | `None` | independently observed total model calls. A pinned/on-policy rollout is ineligible unless this is a nonnegative integer equal to the gateway count. Prime JSON mode is counted by its built-in adapter; other harnesses set it explicitly |
+| `llm_call_count` | `None` | independently observed total model calls. A pinned/on-policy rollout is ineligible unless this is a nonnegative integer equal to the gateway count. Left unset, the SDK counts the policy calls it sees on `httpx`, `httpx2` and `requests` (the OpenAI and Anthropic clients, every release, and LiteLLM ride them); when it counted none, or a loaded `openai`/`anthropic` client sends through a client it cannot see, the rollout carries an `llm_calls_uncounted` event naming them. Prime JSON mode is counted by its built-in adapter |
 | `artifacts` | `{}` | name → digest string, or an inline `{"sha256", "size_bytes", "content"}` body |
 | `reward` | `None` | |
 | `success` | `None` | |
 | `exclusion_reason` / `exclusion_detail` | `None` | a typed exclusion; see the list above |
+| `checks` | `None` | the checks your environment ran: `[{"id", "status", "value"?, "basis"?, "required"?, "establishes"?}]` ([contract](contract.md)). Unset, the checks recorded with `record_check` are sent |
+| `termination` | `None` | `{"class", "detail"}`: how the episode ended. A rollout the SDK cuts off at its deadline is `time_limit`, stated by the SDK |
 | `events` | `[]` | |
 | `timing` | `{}` | `elapsed_s` is filled in for you |
 | `agent_fingerprint` | `None` | |
+
+**Checks recorded as they land survive the deadline.** A returned `RolloutOutput` does not exist for an episode cut off at its time limit, and neither did the checks it carried. Record each one as your environment runs it instead:
+
+```python
+from agent_flywheel import record_check
+
+record_check("order_cancelled", "measured", value=1.0, basis="database")
+```
+
+The arguments are a check's fields. Recording an id again replaces its row. A rollout cut at its deadline — in process, in a killed child, or a killed command — reports every check recorded up to the cut, and its `termination` is `{"class": "time_limit", "detail": "the SDK stopped the entrypoint at its 600s time limit"}`; a termination the agent had stated before the cut is kept in that detail. A `RolloutOutput` that returns `checks` states them whole, and the recorded ones are then not read. A malformed row raises `ContractViolation`; a line that cannot be read back (a write the kill cut short) is counted in `checks_dropped`. Outside a rollout, and in production, `record_check` does nothing and returns `False`. A command entrypoint can call it too, or append the same rows to `$PERCEPTEYE_TRAJECTORY_DIR/checks.jsonl`.
 
 A dict is accepted and read shallowly — the first string under `final_text`, `output`, `result`, `content`, `text` or `answer`, else the JSON. Anything richer belongs in an explicit `RolloutOutput` or in `record_tool_call`. `to_wire()` raises `ContractViolation` on a key the schema does not declare, so a value the code can emit and the contract does not fails the build rather than a customer's report.
 
@@ -339,6 +364,7 @@ Symlinks are **never** followed — one dropped in the agent's own directory wou
 | `PERCEPTEYE_HOME` | Where this SDK keeps its files, default `~/.percepteye`: captured turns, and `credentials.json`, the keys `agent-flywheel login` stores (mode 0600, shared with the Node SDK). |
 | `PERCEPTEYE_NO_PROMPT` | Set to anything to stop `serve()` offering to create a key in a terminal. It never offers in CI, or when stdin or stderr is not a terminal. |
 | `PERCEPTEYE_INTROSPECT` | Set to `0`, `false`, `no` or `off` to disable agent discovery. |
+| `PERCEPTEYE_AGENT_CODE_ROOT` | The directory whose code is this agent, for `agent_code_sha256` ([the agent's code](#the-agents-code-agent_code_root)). Overridable with `agent_code_root=`. Read by the Node SDK under the same name. |
 | `PERCEPTEYE_ROLLOUT_ID` | *Set by us* for the child. Read it to tag your own logs. |
 | `PERCEPTEYE_TRAJECTORY_DIR` | *Set by us* for the child — already this rollout's directory. Append to `$PERCEPTEYE_TRAJECTORY_DIR/tool_calls.jsonl`, and state the episode's own grade in `outcome.json` beside it ([CLI harnesses](cli.md#3-state-the-episodes-grade-in-a-file)); any other file you leave there is collected as an artifact. Also the variable the Node plugins read. |
 | `PERCEPTEYE_TURN_INPUT` | *Set by us* for a command entrypoint. The task, also on stdin. |

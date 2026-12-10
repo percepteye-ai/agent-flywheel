@@ -104,6 +104,7 @@ from .outcomes import (
     current_rollout_id,
     current_task_id,
     hosted_model_url,
+    record_check,
     record_tool_call,
 )
 from .policy import (
@@ -200,6 +201,7 @@ __all__ = [
     "is_withdrawn",
     "policy_source",
     "prompt_decision",
+    "record_check",
     "record_tool_call",
     "resolve_entrypoint",
     "resolve_mode",
@@ -985,6 +987,11 @@ def serve(
     control_plane_url: str | None = None,
     api_key: str | None = None,
     artifacts_dir: str | None = None,
+    #: The directory whose code IS this agent (``agent_code_sha256``), when
+    #: the nearest project marker above the entrypoint is not it -- an agent
+    #: in a subdirectory of a repository whose tests and data scripts are not
+    #: the agent. Unset: ``PERCEPTEYE_AGENT_CODE_ROOT``, then that marker.
+    agent_code_root: str | os.PathLike[str] | None = None,
     isolation: Literal["subprocess", "inprocess"] = "subprocess",
     concurrency: int = 1,
     #: THE RUNNER'S CONSTANT, not a copy of its value. This is the number an
@@ -1046,6 +1053,19 @@ def serve(
             :class:`ConfigurationError` rather than guessing.
         input_shape: how ``turn_input`` reaches your agent -- ``"text"``,
             ``"messages"`` or ``"dict"``. Declared, never guessed.
+        agent_code_root: the directory whose code is this agent. Registration
+            sends a digest of the code files under one root
+            (``agent_code_sha256``): a measurement of the agent is reused
+            only while that digest is unchanged, so a file under the root
+            that is not the agent (a test, a data script) voids it when it
+            is edited. Unset, the root is ``PERCEPTEYE_AGENT_CODE_ROOT``,
+            then the nearest directory above the entrypoint holding a
+            project marker (``pyproject.toml``, ``setup.py``, ``setup.cfg``,
+            ``package.json``, ``.git``) -- in a repository whose agent has
+            no marker of its own, the whole repository. ``serve()`` prints
+            the root, how it was decided and how many files it digested in
+            one line at registration. A path that does not exist raises
+            :class:`ConfigurationError` before anything connects.
         adapters: framework integrations, by NAME, bound inside whichever
             process runs your agent. ``"auto"`` (the default) binds every
             built-in whose framework is installed, so a LangChain or LangGraph
@@ -1230,6 +1250,12 @@ def serve(
     # Checked NOW for the same reason: rules that are not a list of strings
     # would otherwise surface as a rulebook that never registered.
     rulebook = declared_rulebook(rules)
+
+    # Checked NOW, before anything connects: a pinned code root that is not
+    # there would otherwise register a digest of some other tree.
+    from .agent_code import pinned_code_root
+
+    code_root = pinned_code_root(agent_code_root)
 
     url = resolve_control_plane_url(control_plane_url)
     key = _api_key_for(api_key, agent_id=agent_id, control_plane_url=url)
@@ -1438,17 +1464,23 @@ def serve(
     if runner.execution_sha256 is not None:
         payload["agent_execution_sha256"] = runner.execution_sha256
 
-    # The agent's OWN code (``agent_code``): its entrypoint module tree,
-    # never the SDK release or how widely it is served -- the member of a
-    # measurement's identity that the description cannot see. Sent only when
-    # it could be taken; the artifacts it writes are not its code.
-    from .agent_code import agent_code_sha256
+    # The agent's OWN code (``agent_code``): its entrypoint module tree (or
+    # the root the customer pinned), never the SDK release or how widely it
+    # is served -- the member of a measurement's identity that the
+    # description cannot see. Sent only when it could be taken; the
+    # artifacts it writes are not its code.
+    from .agent_code import agent_code
 
-    code_sha = agent_code_sha256(runner, exclude=[adir])
+    code = agent_code(runner, pinned=code_root, exclude=[adir])
+    code_sha = code.sha256
     if code_sha is not None:
         payload["agent_code_sha256"] = code_sha
 
     registered = tr.register(payload)
+    # WHAT "THE SAME AGENT" MEANS, said where the customer sees it: the
+    # root, how it was decided and how many files it covered. The contract
+    # has no field for them, so the line is the record.
+    print(code.line(), flush=True)
     # Practice takes two switches: this process's mode (training, or we would
     # not be here) and Mission Control's "Allow practice runs". The control
     # plane says which is off, in its own words; say it once, here, where the

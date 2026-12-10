@@ -30,6 +30,7 @@ from .contract import (
     Outcome,
     ToolCallOutcome,
     _task_identifier,
+    checks_to_wire,
 )
 from .errors import ContractViolation
 from .evidence import extract_entity_ids
@@ -37,6 +38,7 @@ from .execution_identity import is_lower_sha256
 
 __all__ = [
     "AGENT_FINGERPRINT_FILENAME",
+    "CHECKS_FILENAME",
     "CONVERSATION_ID_FILENAME",
     "TASK_ID_FILENAME",
     "TOOL_CALLS_FILENAME",
@@ -44,6 +46,8 @@ __all__ = [
     "Trajectory",
     "current_capture",
     "current_rollout_id",
+    "read_recorded_checks",
+    "record_check",
     "record_tool_call",
 ]
 
@@ -53,6 +57,13 @@ __all__ = [
 CaptureScope = Literal["rollout", "turn"]
 
 TOOL_CALLS_FILENAME = "tool_calls.jsonl"
+
+#: The checks a rollout's agent recorded AS THEY LANDED (:func:`record_check`),
+#: one JSON row per line, beside its tool calls. A file, for the reason the
+#: tool calls are one: the agent runs in a child the parent may have to kill
+#: at its deadline, and what the child had recorded by then must survive it.
+#: The Node SDK writes and reads the same file by the same rules.
+CHECKS_FILENAME = "checks.jsonl"
 
 #: The turn record: what the agent was ASKED and what it ANSWERED.
 #:
@@ -375,6 +386,97 @@ def record_tool_call(
         return
     line = json.dumps(rec.to_wire(), default=str, ensure_ascii=False)
     _append(path, line)
+
+
+#: Serializes appends to a rollout's checks file. One lock: a check lands a
+#: few times per episode, nowhere near a hot path.
+_checks_lock = threading.Lock()
+
+
+def record_check(
+    check_id: str,
+    status: str,
+    *,
+    value: float | None = None,
+    basis: str | None = None,
+    required: bool | None = None,
+    establishes: str | None = None,
+) -> bool:
+    """Record one check your environment ran on the current rollout, as it
+    lands. Returns whether it was recorded.
+
+    The same row a returned ``RolloutOutput(checks=[...])`` carries -- ``id``
+    and ``status`` (``"measured"``, ``"unavailable"``, ``"error"``,
+    ``"abstained"``, ``"not_applicable"``), and optionally ``value`` (a
+    measured check's number), ``basis``, ``required`` and ``establishes``
+    (:func:`contract.checks_to_wire`). Recorded here, it survives the
+    entrypoint: a rollout the SDK cuts off at its deadline still reports the
+    checks recorded up to the cut, where a returned output is never
+    returned. Recording an id again replaces its earlier row (a check run
+    again is the same check). A ``RolloutOutput`` that returns ``checks``
+    states them whole, and these are then not read.
+
+    A malformed row raises :class:`ContractViolation` naming the field.
+    Outside a rollout -- in production, inside ``attach().turn()``, or with
+    no flywheel at all -- this is a no-op returning False, so it can stay in
+    code that also runs there.
+    """
+    capture = current_capture()
+    if capture is None or capture[0] != "rollout":
+        return False
+    row: dict[str, Any] = {"id": check_id, "status": status}
+    for key, given in (("value", value), ("basis", basis),
+                       ("required", required), ("establishes", establishes)):
+        if given is not None:
+            row[key] = given
+    (wire,) = checks_to_wire([row])
+    base = _current_trajectory_dir.get() or os.environ.get(TRAJECTORY_DIR_ENV)
+    if not base:
+        return False
+    path = Path(base) / CHECKS_FILENAME
+    try:
+        with _checks_lock:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(wire, ensure_ascii=False) + "\n")
+    except OSError:
+        # A capture failure costs the observation, never the agent's work.
+        return False
+    return True
+
+
+def read_recorded_checks(trajectory_dir: Any) -> tuple[list[dict[str, Any]] | None, int]:
+    """``(rows, unreadable)``: the checks :func:`record_check` wrote for one
+    rollout, in the order they first landed, the last row for an id
+    standing; and how many lines could not be read. ``(None, 0)`` when the
+    agent recorded none.
+
+    An unreadable line -- a write the deadline kill cut short, a row the
+    contract refuses -- is a check the agent ran that the report cannot
+    carry: counted, never raised and never skipped silently. The caller
+    states it as ``checks_dropped``. Never raises."""
+    if not trajectory_dir:
+        return None, 0
+    path = Path(trajectory_dir) / CHECKS_FILENAME
+    try:
+        with path.open(encoding="utf-8", errors="replace") as fh:
+            # "\n" only: ``splitlines`` also breaks on U+2028 and its
+            # kin, which a row may carry unescaped inside a string.
+            lines = fh.read().split("\n")
+    except OSError:
+        return None, 0
+    rows: dict[str, dict[str, Any]] = {}
+    unreadable = 0
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            (row,) = checks_to_wire([json.loads(line)])
+        except (ValueError, TypeError, RecursionError, ContractViolation):
+            unreadable += 1
+            continue
+        rows[row["id"]] = row
+    return (list(rows.values()) or None), unreadable
 
 
 def model_capture_active() -> bool:

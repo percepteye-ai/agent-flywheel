@@ -241,3 +241,27 @@ class HangsOnTheGateway:
 
 def build_hangs_on_the_gateway() -> HangsOnTheGateway:
     return HangsOnTheGateway()
+
+
+class RecordsChecksThenHangs:
+    """Records two checks as they land -- one of them twice, the later row
+    standing -- then hangs past its budget: the episode the SDK cuts off,
+    whose returned output never exists."""
+
+    def __init__(self, hang_s: float = 120.0) -> None:
+        self.hang_s = hang_s
+
+    def invoke(self, task: str) -> str:
+        import time
+
+        from agent_flywheel import record_check
+
+        record_check("db_state", "measured", value=0.0, basis="env")
+        record_check("reply_sent", "measured", value=1.0)
+        record_check("db_state", "measured", value=0.5, basis="env")
+        time.sleep(self.hang_s)
+        return "late"
+
+
+def build_records_checks_then_hangs() -> RecordsChecksThenHangs:
+    return RecordsChecksThenHangs()

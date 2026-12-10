@@ -172,6 +172,13 @@ Every key is optional: `reward` (a finite number), `success` (`true` or `false`)
 
 **A part that is malformed is ignored, alone.** A check with a status outside the vocabulary costs the file its checks and nothing else; a file that is not JSON, or not an object, states nothing, and the rollout is still reported. More than 200 checks is not malformed: the first 200 are reported and the report says how many were not (`checks_dropped`). `NaN` and `Infinity` are not JSON but many writers produce them; they are read as `null`.
 
+**A command killed at its deadline still reports the checks it had run** if it records them as they land: append one check row per line to `$PERCEPTEYE_TRAJECTORY_DIR/checks.jsonl` (a later row for the same `id` replaces the earlier one). `outcome.json` is written at the end, and an episode cut off never gets there. A killed command's `termination` is `time_limit`, stated by the SDK; one it had written to `outcome.json` is kept in the detail. Checks in `outcome.json` win over the recorded ones.
+
+```bash
+printf '{"id": "order_cancelled", "status": "measured", "value": 1.0}\n' \
+  >> "$PERCEPTEYE_TRAJECTORY_DIR/checks.jsonl"
+```
+
 **The Node plugin reads the same file by the same rules** when it drives a rollout itself, once, as the agent's run ends, and removes it. One table of files is driven through both readers by [`tests/test_reported_outcome_parity.py`](https://github.com/percepteye-ai/agent-flywheel/blob/main/tests/test_reported_outcome_parity.py).
 
 ## Registration: describing a CLI agent

@@ -138,6 +138,13 @@ def test_a_rollout_reports_exactly_what_it_reported_before(tmp_path):
     )
     wire = out.to_wire()
     wire.pop("timing", None)
+    # This agent's model is a stub that makes no HTTP call, so the rollout
+    # says it has no count (``policy_calls``), as every such rollout now
+    # does. Named here and set aside: it is not model-content capture, and
+    # the digest below pins what that capture must leave untouched.
+    events = wire.get("events") or []
+    assert [e["kind"] for e in events] == ["llm_calls_uncounted"], events
+    wire["events"] = [e for e in events if e["kind"] != "llm_calls_uncounted"]
     for call in wire.get("tool_calls") or []:
         call.pop("latency_ms", None)
     files = sorted(os.listdir(root))

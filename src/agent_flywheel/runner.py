@@ -38,6 +38,7 @@ from typing import Any
 from . import _dead_peer
 from .contract import (
     MAX_REPORTED_CHECKS,
+    TERMINATION_CLASSES,
     RolloutOutput,
     RolloutRequest,
     ToolCallOutcome,
@@ -68,7 +69,13 @@ from .execution_identity import (
 )
 from .introspection import _MAX_PROMPT_CHARS, DiscoveredAgent
 from .isolation import build_child_env, check_endpoint_env, is_environment_overlay
-from .outcomes import TOOL_CALLS_FILENAME, Trajectory, _RolloutScope, hosted_base_for
+from .outcomes import (
+    TOOL_CALLS_FILENAME,
+    Trajectory,
+    _RolloutScope,
+    hosted_base_for,
+    read_recorded_checks,
+)
 from .transport import AttachTransport, sleep_ms
 
 __all__ = ["RolloutRunner", "run_rollout_in_process"]
@@ -222,6 +229,10 @@ def run_rollout_in_process(
                     exclusion_detail=f"entrypoint exceeded {timeout_s:.0f}s",
                     llm_call_count=policy_calls.value,
                 )
+                # The SDK ended this episode: its termination is the cut,
+                # never nothing. Nothing the entrypoint returned exists.
+                _state_the_cut(out, _cut_detail("entrypoint", timeout_s))
+                counted_by_sdk = True
             except Exception as exc:
                 # The customer's agent raising is a rollout result, not our
                 # error.
@@ -232,14 +243,24 @@ def run_rollout_in_process(
                     exclusion_detail=f"{type(exc).__name__}: {exc}",
                     llm_call_count=policy_calls.value,
                 )
+                counted_by_sdk = True
             else:
                 out = _coerce_output(raw)
                 # The agent's own count wins; otherwise the SDK's, counted at
                 # the client (``policy_calls``). Without one Mission Control
                 # cannot reconcile what its gateway observed and holds every
                 # rollout out of training.
-                if out.llm_call_count is None:
+                counted_by_sdk = out.llm_call_count is None
+                if counted_by_sdk:
                     out.llm_call_count = policy_calls.value
+            # NEVER A SILENT NONE. When the SDK's count is the rollout's and it
+            # is missing, or a loaded model client sends through a client the
+            # SDK cannot observe, the rollout says so by name. Read here, while
+            # the clients are still patched.
+            if counted_by_sdk:
+                uncounted = policy_calls.uncounted_event()
+                if uncounted is not None:
+                    out.events = [*out.events, uncounted]
     finally:
         for u in unbinds:
             # Best effort: a failed unbind must not lose a rollout's result.
@@ -252,8 +273,10 @@ def run_rollout_in_process(
     out.timing["elapsed_s"] = time.time() - started
     # On EVERY exit, as the command path does. A timed-out or crashed agent
     # still made the tool calls it recorded before it stopped, and those are
-    # the calls that explain why it stopped.
+    # the calls that explain why it stopped -- and ran the checks it
+    # recorded, which say how far it got.
     _attach_trajectory(out, trajectory_dir)
+    _attach_recorded_checks(out, trajectory_dir)
     return out
 
 
@@ -341,6 +364,46 @@ def _attach_reported_outcome(out: RolloutOutput, trajectory_dir: str) -> None:
             setattr(out, name, stated)
             if name == "checks":
                 out.checks_dropped += checks_over_limit(data[name])
+
+
+def _attach_recorded_checks(out: RolloutOutput, trajectory_dir: str) -> None:
+    """The checks the agent recorded as they landed (``record_check``), when
+    the output states none of its own. Read on EVERY exit of every path, as
+    the tool calls are: a rollout cut off at its deadline returned nothing,
+    and these are what say how far it got. A line that could not be read is
+    a check the report cannot carry, counted in ``checks_dropped``.
+
+    THE NODE SDK READS THE SAME FILE BY THE SAME RULES (``trajectory.js
+    readRecordedChecks``); ``tests/test_recorded_checks_parity.py`` drives one
+    table of files through both."""
+    if out.checks is not None:
+        return
+    rows, unreadable = read_recorded_checks(trajectory_dir)
+    if rows:
+        out.checks = rows
+    out.checks_dropped += unreadable
+
+
+def _cut_detail(what: str, timeout_s: float) -> str:
+    """How the SDK says it cut a rollout off: ONE wording for every path."""
+    return f"the SDK stopped the {what} at its {timeout_s:.0f}s time limit"
+
+
+def _state_the_cut(out: RolloutOutput, cut: str) -> None:
+    """A rollout the SDK cut off at its deadline ended at its time limit, and
+    its termination says so: ``time_limit``, stated by the SDK, on every path
+    that cuts (the in-process entrypoint, the killed child, the killed
+    command). What the agent had itself said of its ending -- a termination
+    it returned or wrote before the cut -- is kept in the detail, never
+    dropped, as the platform keeps it when it scores a timeout.
+
+    THE NODE SDK STATES ITS CUT THE SAME WAY (``rollout.js stateTheCut``)."""
+    said = out.termination
+    detail = cut
+    if isinstance(said, Mapping) and said.get("class") in TERMINATION_CLASSES:
+        detail = (f"{cut}; the agent reported {said['class']} "
+                  f"({said.get('detail') or 'no detail'})")
+    out.termination = {"class": "time_limit", "detail": detail[:500]}
 
 
 def _attach_trajectory(out: RolloutOutput, trajectory_dir: str) -> None:
@@ -844,11 +907,17 @@ def run_rollout_as_command(
     # was then added to the success path only and repeated it: on run b60067db
     # every rollout exited non-zero, so tool_calls came back null even though
     # the parser worked. One finaliser, and no path that can forget it.
-    def _finalise(out: RolloutOutput, stdout_text: str) -> RolloutOutput:
+    def _finalise(out: RolloutOutput, stdout_text: str,
+                  cut: str | None = None) -> RolloutOutput:
         out.timing.setdefault("elapsed_s", time.time() - started)
         _attach_trajectory(out, trajectory_dir)
         _attach_command_projection(out, stdout_text or "", output_adapter)
         _attach_reported_outcome(out, trajectory_dir)
+        _attach_recorded_checks(out, trajectory_dir)
+        # After the agent's own statements are read, so what it said of its
+        # ending is kept in the cut's detail rather than lost to it.
+        if cut is not None:
+            _state_the_cut(out, cut)
         return out
 
     try:
@@ -896,7 +965,7 @@ def run_rollout_as_command(
                    f"of the kill — a descendant outside the killed process "
                    f"group still held the pipes")
             ),
-        ), stdout or "")
+        ), stdout or "", cut=_cut_detail("command", timeout_s))
     if proc.returncode != 0:
         # The agent's own failure, not ours — and the process RAN, which is
         # what separates this from ``entrypoint_error``. Popen raises when a
@@ -1960,9 +2029,21 @@ class RolloutRunner:
         # EVERY exit attaches the trajectory: the tool calls the agent made
         # before it timed out, crashed or lost its lease are the evidence of
         # why. A result the child already carried keeps its own.
-        def _finalise(out: RolloutOutput) -> RolloutOutput:
+        def _finalise(out: RolloutOutput, cut: str | None = None, *,
+                      answered: bool = False) -> RolloutOutput:
             out.timing.setdefault("elapsed_s", time.time() - started)
             _attach_trajectory(out, trajectory_dir)
+            # The checks the entrypoint recorded as they landed: on the kill
+            # below, the only part of its own account that survives the
+            # child (the RolloutOutput it would have returned is gone). A
+            # child that ANSWERED already read them (``run_rollout_in_process``)
+            # and its answer carries them, or the lines it could not read in
+            # ``checks_dropped``; reading the file again would count those
+            # twice.
+            if not answered:
+                _attach_recorded_checks(out, trajectory_dir)
+            if cut is not None:
+                _state_the_cut(out, cut)
             return out
 
         if timed_out:
@@ -1977,7 +2058,7 @@ class RolloutRunner:
                        f"of the kill — a descendant outside the killed process "
                        f"group still held the pipes")
                 ),
-            ))
+            ), cut=_cut_detail("entrypoint", timeout_s))
         if self._lease_lost(_attempt_key(rollout)):
             # Killed by the heartbeat thread. Not the agent's failure, and not
             # ours to hand back: the lease is already gone, so there is nothing
@@ -2005,7 +2086,7 @@ class RolloutRunner:
                 exclusion_reason="flywheel_crash",
                 exclusion_detail=f"unparseable child result: {exc}",
             ))
-        return _finalise(out)
+        return _finalise(out, answered=True)
 
     # ── leases ─────────────────────────────────────────────────────────────
     def _attach_proc(self, key: str, proc: subprocess.Popen[str]) -> None:

@@ -15,21 +15,56 @@ gateway failed to capture, or captured twice, now disagrees with it.
 
 Counted: a request whose URL is under the rollout's ``llm_url`` and NOT under
 its auxiliary route (``hosted_base_for``: user simulators and judges are not
-the policy), that got a response below 400. Clients covered: ``httpx`` (sync
-and async; the OpenAI, Anthropic and LiteLLM SDKs ride it) and ``requests``.
+the policy), that got a response below 400. Clients covered
+(:data:`COUNTED_CLIENTS`): ``httpx`` and ``httpx2`` (sync and async) and
+``requests``. The OpenAI and Anthropic SDKs send through one of the first two
+-- ``openai`` 3.x and ``anthropic`` 2.x through ``httpx2``, earlier releases
+and LiteLLM through ``httpx`` -- so both are patched wherever they are
+importable. ``httpx2`` was not, and every rollout of an agent on ``openai``
+3.x reported no count and was held out of training as
+``llm_calls_unobserved`` while nothing anywhere said why.
+
 A rollout with no counted call reports ``None``, never ``0``: a client this
-module does not see would otherwise be reported as "made no calls".
+module does not see would otherwise be reported as "made no calls". And the
+rollout SAYS SO (:meth:`_Count.uncounted_event`): an ``llm_calls_uncounted``
+event names the clients it counted on and every loaded model client
+(:data:`MODEL_CLIENTS`) that sends through a stack none of them is, by name.
 """
 from __future__ import annotations
 
+import sys
 import threading
+import types
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
 from .outcomes import hosted_base_for
 
-__all__ = ["count_policy_calls"]
+__all__ = ["COUNTED_CLIENTS", "MODEL_CLIENTS", "UNCOUNTED_EVENT",
+           "count_policy_calls"]
+
+#: THE clients counted, as ``(module, class, is_async)``: every HTTP client
+#: the supported model clients send through. The installer patches this
+#: table and nothing else, and the statement a rollout makes about its count
+#: names the modules of the rows it patched -- one list for both.
+COUNTED_CLIENTS: tuple[tuple[str, str, bool], ...] = (
+    ("httpx", "Client", False),
+    ("httpx", "AsyncClient", True),
+    ("httpx2", "Client", False),
+    ("httpx2", "AsyncClient", True),
+    ("requests", "Session", False),
+)
+#: The model clients whose HTTP stack is checked when a rollout states its
+#: count: a loaded one whose ``_base_client`` sends through a client module
+#: none of :data:`COUNTED_CLIENTS` patched is named on the rollout.
+MODEL_CLIENTS: tuple[str, ...] = ("openai", "anthropic")
+#: The kind of the event a rollout carries when its count is missing or
+#: cannot cover every model client loaded. The Node SDK emits the same kind.
+UNCOUNTED_EVENT = "llm_calls_uncounted"
+#: Set on every wrapper this module installs, so "is this client counted"
+#: is read off the client itself.
+_MARK = "__percepteye_counts_policy_calls__"
 
 _lock = threading.Lock()
 #: llm_url prefix -> [count, hosted prefix]. Keyed by URL, not by context:
@@ -38,6 +73,8 @@ _lock = threading.Lock()
 _active: dict[str, list[Any]] = {}
 _installed = 0
 _originals: list[tuple[Any, str, Any]] = []
+#: The modules of the :data:`COUNTED_CLIENTS` rows patched right now.
+_patched: list[str] = []
 
 
 def _norm(url: str) -> str:
@@ -63,57 +100,81 @@ def _note(method: Any, url: Any, status: Any) -> None:
 def _patch(owner: Any, name: str, wrap: Any) -> None:
     orig = getattr(owner, name)
     _originals.append((owner, name, orig))
-    setattr(owner, name, wrap(orig))
+    wrapped = wrap(orig)
+    setattr(wrapped, _MARK, True)
+    setattr(owner, name, wrapped)
+
+
+def _sync(orig: Any) -> Any:
+    def send(self: Any, request: Any, *a: Any, **k: Any) -> Any:
+        resp = orig(self, request, *a, **k)
+        _note(request.method, request.url, resp.status_code)
+        return resp
+    return send
+
+
+def _async(orig: Any) -> Any:
+    async def send(self: Any, request: Any, *a: Any, **k: Any) -> Any:
+        resp = await orig(self, request, *a, **k)
+        _note(request.method, request.url, resp.status_code)
+        return resp
+    return send
 
 
 def _install() -> None:
-    try:
-        import httpx
-    except ImportError:
-        httpx = None
-    if httpx is not None:
-        def _sync(orig: Any) -> Any:
-            def send(self: Any, request: Any, *a: Any, **k: Any) -> Any:
-                resp = orig(self, request, *a, **k)
-                _note(request.method, request.url, resp.status_code)
-                return resp
-            return send
+    """Patch ``send`` on every row of :data:`COUNTED_CLIENTS` whose module
+    is importable. Imported here, not only when already loaded: an agent may
+    import its client after the rollout starts."""
+    import importlib
 
-        def _async(orig: Any) -> Any:
-            async def send(self: Any, request: Any, *a: Any, **k: Any) -> Any:
-                resp = await orig(self, request, *a, **k)
-                _note(request.method, request.url, resp.status_code)
-                return resp
-            return send
-
-        _patch(httpx.Client, "send", _sync)
-        _patch(httpx.AsyncClient, "send", _async)
-    try:
-        import requests
-    except ImportError:
-        requests = None
-    if requests is not None:
-        def _req(orig: Any) -> Any:
-            def send(self: Any, request: Any, *a: Any, **k: Any) -> Any:
-                resp = orig(self, request, *a, **k)
-                _note(request.method, request.url, resp.status_code)
-                return resp
-            return send
-
-        _patch(requests.Session, "send", _req)
+    for module, cls, is_async in COUNTED_CLIENTS:
+        try:
+            owner = getattr(importlib.import_module(module), cls)
+        except (ImportError, AttributeError):
+            continue
+        _patch(owner, "send", _async if is_async else _sync)
+        if module not in _patched:
+            _patched.append(module)
 
 
 def _uninstall() -> None:
     while _originals:
         owner, name, orig = _originals.pop()
         setattr(owner, name, orig)
+    _patched.clear()
+
+
+def _counted_modules() -> list[str]:
+    """The modules whose clients are counted right now, in table order."""
+    with _lock:
+        return list(_patched)
+
+
+def _unobserved_clients() -> list[str]:
+    """``"<model client> (<module>)"`` for every loaded model client
+    (:data:`MODEL_CLIENTS`) whose base client holds an HTTP client module --
+    one with a ``Client`` class that has ``send`` -- that is not counted."""
+    found: set[str] = set()
+    for client in MODEL_CLIENTS:
+        base = sys.modules.get(f"{client}._base_client")
+        if base is None:
+            continue
+        for value in list(vars(base).values()):
+            if not isinstance(value, types.ModuleType):
+                continue
+            klass = getattr(value, "Client", None)
+            send = getattr(klass, "send", None) if isinstance(klass, type) else None
+            if callable(send) and not getattr(send, _MARK, False):
+                found.add(f"{client} ({value.__name__})")
+    return sorted(found)
 
 
 class _Count:
     """The live count for one rollout; :attr:`value` is final after exit."""
 
-    def __init__(self, slot: list[Any]) -> None:
+    def __init__(self, slot: list[Any], *, watched: bool = True) -> None:
         self._slot = slot
+        self._watched = watched
 
     @property
     def value(self) -> int | None:
@@ -121,13 +182,42 @@ class _Count:
             n = self._slot[0]
         return n or None
 
+    def uncounted_event(self) -> dict[str, Any] | None:
+        """What the rollout says about a count this module could not give
+        it whole, or None when there is nothing to say: no call counted,
+        or a loaded model client sending through a client none of
+        :data:`COUNTED_CLIENTS` is. Read INSIDE the block -- outside it the
+        clients are no longer patched and every one reads as unobserved."""
+        if not self._watched:
+            return None
+        counted = _counted_modules()
+        unobserved = _unobserved_clients()
+        value = self.value
+        if value is not None and not unobserved:
+            return None
+        through = ", ".join(counted) or "no HTTP client (none is importable)"
+        if value is None:
+            detail = (f"no policy call to this rollout's model URL was counted "
+                      f"through {through}")
+        else:
+            detail = (f"{value} policy call(s) were counted through {through}, "
+                      f"which is not every client this process loaded")
+        if unobserved:
+            detail += (f"; {', '.join(unobserved)} sends through a client the "
+                       f"SDK cannot observe, so its calls are not in the count")
+        event: dict[str, Any] = {"kind": UNCOUNTED_EVENT, "detail": detail,
+                                 "counted_through": counted}
+        if unobserved:
+            event["unobserved"] = unobserved
+        return event
+
 
 @contextmanager
 def count_policy_calls(llm_url: str | None) -> Iterator[_Count]:
     """Count completed policy requests to ``llm_url`` for the block's length."""
     global _installed
     if not isinstance(llm_url, str) or not llm_url.strip():
-        yield _Count([0, None])
+        yield _Count([0, None], watched=False)
         return
     prefix = _norm(llm_url)
     hosted = hosted_base_for(llm_url)

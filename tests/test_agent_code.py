@@ -111,3 +111,15 @@ def test_the_sdks_own_package_is_never_the_agents_code(tmp_path):
     root = _tree(tmp_path, {**GOLDEN_TREE,
                             "agent_flywheel/__init__.py": "VERSION='0.6.5'\n"})
     assert _digest(root) == GOLDEN
+
+
+#: The PINNED golden: the agent's own directory of the golden tree, which the
+#: Node SDK's test pins to the same value (tests/agent-code.test.js).
+PINNED_GOLDEN = "6df5d7f1f8b0c09e2408adbe32aa8f7b69b3a7654c1a552769364583e38a2059"
+
+
+def test_a_pinned_root_digests_to_the_value_both_sdks_share(tmp_path):
+    root = _tree(tmp_path, GOLDEN_TREE)
+    code = AC.agent_code(None, pinned=AC.pinned_code_root(root / "agent"))
+    assert (code.sha256, code.files, code.decided_by) == (
+        PINNED_GOLDEN, 3, "agent_code_root=")
