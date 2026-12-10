@@ -25,6 +25,7 @@ from agent_flywheel import runner as R
 from agent_flywheel.entrypoint import resolve_entrypoint
 from agent_flywheel.policy_calls import (
     IN_FLIGHT_EVENT,
+    UNCOUNTED_EVENT,
     count_policy_calls,
     in_flight_event,
 )
@@ -39,6 +40,9 @@ class _Gateway(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if "/drop/" in self.path:
+            self.close_connection = True
+            return
         if "/slow/" in self.path:
             _ARRIVED.release()
             time.sleep(_SLOW_S)
@@ -137,6 +141,63 @@ def test_an_agent_that_raises_with_a_call_in_flight_is_named_too(gateway, tmp_pa
     assert out.exclusion_reason == "entrypoint_error"
     assert out.llm_call_count == 1
     assert _kinds(out) == [IN_FLIGHT_EVENT]
+
+
+def test_an_async_agent_that_raises_with_a_task_in_flight_is_named_too(
+        gateway, tmp_path):
+    """An async end is an end whether it returns or raises. Mutation: run
+    ``on_end`` only on a return -> the loop's cancel settles the task
+    first, no event, red."""
+    async def agent(_t: str) -> str:
+        llm = f"{gateway}/llm/v1/rollouts/rl_async_raises"
+        client = httpx.AsyncClient()
+        await client.post(f"{llm}/chat/completions", json={})
+        task = asyncio.ensure_future(client.post(f"{llm}/slow/chat/completions", json={}))
+        _ = task
+        while not _ARRIVED.acquire(blocking=False):
+            await asyncio.sleep(0.01)
+        raise RuntimeError("boom")
+
+    out = _run(agent, gateway, tmp_path, "rl_async_raises")
+    assert out.exclusion_reason == "entrypoint_error"
+    assert out.llm_call_count == 1
+    assert _kinds(out) == [IN_FLIGHT_EVENT]
+
+
+def test_an_async_call_that_failed_is_not_in_flight(gateway, tmp_path):
+    """A call that ended without an answer (the gateway hung up) ended: it
+    is neither counted nor named. Mutation: settle an async call only when
+    it returns -> it stays open, a false llm_calls_in_flight, red."""
+    async def agent(_t: str) -> str:
+        llm = f"{gateway}/llm/v1/rollouts/rl_async_drop"
+        async with httpx.AsyncClient() as client:
+            await client.post(f"{llm}/chat/completions", json={})
+            with pytest.raises(httpx.HTTPError):
+                await client.post(f"{llm}/drop/chat/completions", json={})
+        return "done"
+
+    out = _run(agent, gateway, tmp_path, "rl_async_drop")
+    assert out.llm_call_count == 1
+    assert out.events == []
+
+
+def test_nothing_answered_and_a_call_in_flight_says_both_in_nodes_order(
+        gateway, tmp_path):
+    """No count says why, then the open call is named: the order Node's
+    ``rollout.js endEvents`` gives. Mutation: name the open call first ->
+    order, red."""
+    def agent(_t: str) -> str:
+        llm = f"{gateway}/llm/v1/rollouts/rl_only_open"
+        threading.Thread(target=lambda: httpx.post(
+            f"{llm}/slow/chat/completions", json={}), daemon=True).start()
+        assert _ARRIVED.acquire(timeout=10)
+        return "done"
+
+    out = _run(agent, gateway, tmp_path, "rl_only_open")
+    assert out.llm_call_count is None
+    assert _kinds(out) == [UNCOUNTED_EVENT, IN_FLIGHT_EVENT]
+    assert out.events[1] == in_flight_event(1)
+    time.sleep(_SLOW_S)  # let the agent's thread finish its call
 
 
 def test_the_cut_counts_what_was_answered_and_names_nothing(gateway, tmp_path):
