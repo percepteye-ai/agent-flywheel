@@ -1,4 +1,4 @@
-"""The customer API reads (contract 1.64.0), case for case with the Node
+"""The customer API reads (contract 1.66.0), case for case with the Node
 SDK's test/customer-api.test.js."""
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ def _client(status, body, calls):
 
 
 def test_pins_contract_and_new_codes():
-    assert CUSTOMER_CONTRACT_VERSION == "1.64.0"
+    assert CUSTOMER_CONTRACT_VERSION == "1.66.0"
     assert ATTACK_REFUSAL_CODES == (
         "attack_set_is_sealed",
         "attack_resistance_measuring",
@@ -64,7 +64,7 @@ def test_pins_contract_and_new_codes():
         "provider_checkpoint_not_owned", "hillclimb_start_invalid",
         "base_merge_failed", "authority_ruling_requires_org_admin",
         "opsd_base_needs_dequantization", "opsd_arm_refused",
-        "gpu_runtime_params_unread")
+        "gpu_runtime_params_unread", "model_serving_image_unavailable")
     assert RUN_LIST_REFUSAL_CODES == (
         "launch_uri_outside_org", "run_page_too_deep",
         "launch_input_requires_platform_operator",
@@ -321,6 +321,10 @@ def test_refusal_codes_are_the_control_planes():
                 # checkpoint, a logprob replay, a promotion).
                 "opsd_arm_refused": 409,
                 "gpu_runtime_params_unread": 500,
+                # 1.66.0: a training run stopped because no serving image
+                # serves its model's base. 1.65.0's code answers an
+                # operation this SDK does not call (answering a Decision).
+                "model_serving_image_unavailable": 503,
                 }
     known = (RUN_LIST_REFUSAL_CODES + PROMPT_RUN_REFUSAL_CODES
              + ATTACK_REFUSAL_CODES + CYBER_REFUSAL_CODES + TRAINING_REFUSAL_CODES

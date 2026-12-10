@@ -5,6 +5,67 @@ What changed in `agent-flywheel`, by release. The Node SDK,
 ships the same version number in the same release. Commit hashes are this
 repository's.
 
+## 0.6.6
+
+Both SDKs, same changes.
+
+### Added
+
+- **The agent's code root is said and can be pinned.** Registration digests
+  every code file under the nearest project marker above the entrypoint
+  (`agent_code_sha256`); in a repository whose agent has no marker of its
+  own that is the whole repository, and nothing said which tree was read.
+  `serve()` now logs the root, how it was decided and how many files it
+  covered, and you pin it with `serve(agent_code_root=...)` (Node: the
+  `agentCodeRoot` setting) or `PERCEPTEYE_AGENT_CODE_ROOT` in both SDKs. A
+  pinned root that does not exist stops before anything connects.
+  (8347167; Node cff17c2)
+- **A rollout with no policy-call count says why.** It carries an
+  `llm_calls_uncounted` event naming what was counted and what was not: a
+  model client sending through a transport the SDK cannot observe, a
+  command (its own process), or a child that never counted a call.
+  (8347167, e5ff409; Node cff17c2)
+- **Calls still in flight when the agent ends are named.** They were not
+  answered by then, so they are not in `llm_call_count`, and the rollout
+  carries an `llm_calls_in_flight` event saying how many. (694e734, 71dfbd1;
+  Node b307794, 43b797f)
+
+### Changed
+
+- **One counting rule in both SDKs.** A policy call is counted when it was
+  answered below 400. A call refused or never answered is not counted and no
+  longer voids the calls that were, so a rollout with one refused call is
+  no longer held out of training when its count agrees with the control
+  plane's. Statuses are read by one rule in both SDKs. (3a57062, 824d12a;
+  Node 77bebd0)
+- **Customer contract 1.66.0** (`agent_flywheel.customer_api`, Node
+  `@percepteye/agent-flywheel/customer-api`; was 1.64.0). One code a
+  training run is stopped by joins `TRAINING_REFUSAL_CODES`:
+  `model_serving_image_unavailable` (503, the platform's: no serving image
+  the platform runs serves the model's base architecture). 1.65.0's one
+  code answers an operation this SDK does not call. A client of this
+  version needs a server of 1.66.0 or later.
+
+### Fixed
+
+- **Calls through httpx2 are counted** (openai 3.x, anthropic 2.x): httpx
+  and httpx2, sync and async, and requests are patched from one table.
+  The Node SDK counts below the client (the undici and `node:http`
+  diagnostics channels), so a client built before `serve()` is counted.
+  (8347167; Node cff17c2)
+- **A killed child's count survives.** A child killed at its deadline, or
+  that crashed or lost its lease, kept its count in memory and the rollout
+  went out with none. It now keeps `policy_calls.json` current as each call
+  lands, and the parent reports it. The file is the SDK's bookkeeping and
+  is never collected as an artifact. (3a57062, 824d12a)
+- **Checks survive the deadline cut.** `record_check()` (Node
+  `recordCheck()`) appends to the rollout's `checks.jsonl` as it lands, and
+  every exit reads it when the output states none; an unreadable line is
+  counted in `checks_dropped`. A rollout cut off at its deadline states
+  termination `time_limit`, keeping any termination the agent stated in the
+  detail. The deadline cut also reports the calls answered up to the cut.
+  (8347167; Node cff17c2, 77bebd0, 691f82d, 576e0c4)
+
 ## 0.6.5
 
 Both SDKs, same changes.

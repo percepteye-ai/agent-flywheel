@@ -1,4 +1,4 @@
-"""Reads of the customer-automation API (customer contract 1.64.0).
+"""Reads of the customer-automation API (customer contract 1.66.0).
 
 The rest of this package speaks the agent contract (``flywheel/1``) under
 ``/api/flywheel/v1`` with an agent's ``pefw_`` key. The runs list, training
@@ -69,7 +69,10 @@ __all__ = [
 #: call (keeping a checkpoint, a logprob replay, a promotion), and two codes
 #: a training run is refused or stopped by (``opsd_arm_refused``,
 #: ``gpu_runtime_params_unread``, in ``TRAINING_REFUSAL_CODES``).
-CUSTOMER_CONTRACT_VERSION = "1.64.0"
+#: 1.65.0 adds a refusal of an operation this SDK does not call (answering a
+#: Decision); 1.66.0 one code a training run is stopped by
+#: (``model_serving_image_unavailable``, in ``TRAINING_REFUSAL_CODES``).
+CUSTOMER_CONTRACT_VERSION = "1.66.0"
 _MAJOR = CUSTOMER_CONTRACT_VERSION.split(".", 1)[0]
 
 #: Where the customer-automation key is read from when none is passed.
@@ -154,7 +157,9 @@ CYBER_REFUSAL_CODES = (
 #: the platform's to investigate) (1.62.0); on PerceptEye's GPUs, a model of
 #: 4B parameters or more whose host recipe sealed no parameter count, so the
 #: runtime it trains on cannot be chosen (``gpu_runtime_params_unread``, 500,
-#: the platform's) (1.63.0).
+#: the platform's) (1.63.0); no serving image the platform runs serves the
+#: model's base architecture, so its rollouts cannot be sampled
+#: (``model_serving_image_unavailable``, 503, the platform's) (1.66.0).
 TRAINING_REFUSAL_CODES = (
     "opsd_prompts_exceed_host",
     "opsd_recipe_tokenizer_hub_unavailable",
@@ -175,6 +180,7 @@ TRAINING_REFUSAL_CODES = (
     "opsd_base_needs_dequantization",
     "opsd_arm_refused",
     "gpu_runtime_params_unread",
+    "model_serving_image_unavailable",
 )
 #: Why a round with your agent is refused before anything is spent (1.51.0;
 #: Mission Control raised each before it published them): its "Allow practice
