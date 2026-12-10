@@ -42,7 +42,7 @@ from typing import Any
 from .outcomes import hosted_base_for
 
 __all__ = ["COUNTED_CLIENTS", "MODEL_CLIENTS", "UNCOUNTED_EVENT",
-           "count_policy_calls"]
+           "count_policy_calls", "uncounted_event"]
 
 #: THE clients counted, as ``(module, class, is_async)``: every HTTP client
 #: the supported model clients send through. The installer patches this
@@ -169,6 +169,22 @@ def _unobserved_clients() -> list[str]:
     return sorted(found)
 
 
+def uncounted_event(detail: str, *, counted_through: list[str],
+                    unobserved: list[str] | None = None) -> dict[str, Any]:
+    """THE ``llm_calls_uncounted`` event, built in one place for every path
+    that reports a rollout without the SDK's whole count: the in-process
+    count (:meth:`_Count.uncounted_event`), a child the parent had to kill
+    (its count died with it), and a command, whose clients the SDK cannot
+    observe at all. ``counted_through`` names the client modules the count
+    was taken on (empty when none was taken in this process); ``unobserved``
+    names what sends through something the SDK cannot see."""
+    event: dict[str, Any] = {"kind": UNCOUNTED_EVENT, "detail": detail[:500],
+                             "counted_through": list(counted_through)}
+    if unobserved:
+        event["unobserved"] = list(unobserved)
+    return event
+
+
 class _Count:
     """The live count for one rollout; :attr:`value` is final after exit."""
 
@@ -205,11 +221,8 @@ class _Count:
         if unobserved:
             detail += (f"; {', '.join(unobserved)} sends through a client the "
                        f"SDK cannot observe, so its calls are not in the count")
-        event: dict[str, Any] = {"kind": UNCOUNTED_EVENT, "detail": detail,
-                                 "counted_through": counted}
-        if unobserved:
-            event["unobserved"] = unobserved
-        return event
+        return uncounted_event(detail, counted_through=counted,
+                               unobserved=unobserved)
 
 
 @contextmanager

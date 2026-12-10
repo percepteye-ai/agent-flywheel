@@ -265,3 +265,21 @@ class RecordsChecksThenHangs:
 
 def build_records_checks_then_hangs() -> RecordsChecksThenHangs:
     return RecordsChecksThenHangs()
+
+
+class RecordsOnlyAnUnreadableCheck:
+    """Leaves one check line that cannot be read back (a write cut short)
+    and answers: the child counts it in ``checks_dropped``, once."""
+
+    def invoke(self, task: str) -> str:
+        import os
+        import pathlib
+
+        path = pathlib.Path(os.environ["PERCEPTEYE_TRAJECTORY_DIR"]) / "checks.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"id": "db_state", "status": "meas\n')
+        return "ok"
+
+
+def build_records_only_an_unreadable_check() -> RecordsOnlyAnUnreadableCheck:
+    return RecordsOnlyAnUnreadableCheck()

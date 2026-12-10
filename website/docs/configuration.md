@@ -321,7 +321,7 @@ def invoke(task: str) -> RolloutOutput:
 | `final_text` | required | what the agent said |
 | `tool_calls` | `None` | **`None` is "not reported"; `[]` is "I observed zero"**, which is a positive claim. Merged with what the trajectory recorded |
 | `tool_calls_omitted_count` | `0` | calls you saw but did not report |
-| `llm_call_count` | `None` | independently observed total model calls. A pinned/on-policy rollout is ineligible unless this is a nonnegative integer equal to the gateway count. Left unset, the SDK counts the policy calls it sees on `httpx`, `httpx2` and `requests` (the OpenAI and Anthropic clients, every release, and LiteLLM ride them); when it counted none, or a loaded `openai`/`anthropic` client sends through a client it cannot see, the rollout carries an `llm_calls_uncounted` event naming them. Prime JSON mode is counted by its built-in adapter |
+| `llm_call_count` | `None` | independently observed total model calls. A pinned/on-policy rollout is ineligible unless this is a nonnegative integer equal to the gateway count. Left unset, the SDK counts the policy calls it sees on `httpx`, `httpx2` and `requests` (the OpenAI and Anthropic clients, every release, and LiteLLM ride them); when it counted none, or a loaded `openai`/`anthropic` client sends through a client it cannot see, the rollout carries an `llm_calls_uncounted` event naming them. So does a rollout whose child the SDK killed before it answered (its count died with it), and a command's rollout that reports no count: the SDK patches no client in a command's process. Prime JSON mode is counted by its built-in adapter |
 | `artifacts` | `{}` | name → digest string, or an inline `{"sha256", "size_bytes", "content"}` body |
 | `reward` | `None` | |
 | `success` | `None` | |

@@ -52,8 +52,16 @@ def _req(tmp_path, rid: str = "rl_cut") -> RolloutRequest:
         deadline_ts=time.time() + 60)
 
 
+def _uncounted(out: RolloutOutput) -> list[dict]:
+    return [e for e in out.events if e.get("kind") == "llm_calls_uncounted"]
+
+
 def _assert_the_cut(out: RolloutOutput, what: str, seconds: int) -> None:
     assert out.exclusion_reason == "deadline_exceeded", out.exclusion_detail
+    # No count, and said: never a silent None on the cut either.
+    assert out.llm_call_count is None
+    (said,) = _uncounted(out)
+    assert "no policy call" in said["detail"]
     assert out.checks == STANDING
     assert out.checks_dropped == 0
     assert out.termination == {
@@ -112,6 +120,11 @@ def test_a_child_the_parent_kills_still_reports_its_checks(tmp_path, monkeypatch
     out = runner.run_one(_req(tmp_path, "rl_killed"))
     assert "was killed" in (out.exclusion_detail or "")
     assert out.checks == STANDING
+    # The child's count died with it, and the report says so. Mutation:
+    # skip the statement on the killed child -> no event, red.
+    (said,) = _uncounted(out)
+    assert "lost with it" in said["detail"] and "deadline_exceeded" in said["detail"]
+    assert said["counted_through"] == []
     assert out.termination["class"] == "time_limit"
     assert out.termination["detail"].startswith("the SDK stopped the entrypoint")
 
@@ -149,6 +162,11 @@ def test_a_command_cut_at_its_deadline_reports_its_checks_and_what_it_said(tmp_p
         "class": "time_limit",
         "detail": ("the SDK stopped the command at its 3s time limit; "
                    "the agent reported completed (replied)")}
+    # A command's clients run where the SDK patches nothing: its missing
+    # count is said, naming the program. Mutation: skip it -> red.
+    (said,) = _uncounted(out)
+    assert said["unobserved"] == [f"command ({os.path.basename(sys.executable)})"]
+    assert "reported no llm_call_count" in said["detail"]
 
 
 def test_returned_checks_win_and_a_finished_rollout_keeps_its_termination(tmp_path):
@@ -191,8 +209,29 @@ def test_an_unreadable_recorded_line_is_counted_never_silent(tmp_path):
     assert out.checks_dropped == 2
 
 
+def test_an_answering_child_counts_an_unreadable_line_once(tmp_path):
+    """The child read the file when it answered; the parent does not read
+    it again. Mutation: read it on the answered path too -> 2, red."""
+    runner = R.RolloutRunner(
+        "fixture_agent:build_records_only_an_unreadable_check",
+        transport=_NullTransport(), input_shape="text",
+        artifacts_dir=str(tmp_path), isolation="subprocess", concurrency=1,
+        rollout_timeout_s=30.0)
+    out = runner.run_one(_req(tmp_path, "rl_answered"))
+    assert out.final_text == "ok", out.exclusion_detail
+    assert out.checks is None
+    assert out.checks_dropped == 1
+
+
 def test_record_check_is_a_no_op_outside_a_rollout_and_refuses_a_bad_row(tmp_path):
     assert fw.record_check("x", "measured", value=1.0) is False
+    # A production turn (``attach().turn()``) captures, but is no rollout:
+    # nothing is recorded. Mutation: accept any capture scope -> red.
+    from agent_flywheel.outcomes import _RolloutScope
+
+    with _RolloutScope("turn_1", str(tmp_path / "turn"), kind="turn"):
+        assert fw.record_check("x", "measured", value=1.0) is False
+    assert not (tmp_path / "turn" / CHECKS_FILENAME).exists()
 
     def agent(_t: str) -> str:
         with pytest.raises(ContractViolation, match="status"):
@@ -203,3 +242,42 @@ def test_record_check_is_a_no_op_outside_a_rollout_and_refuses_a_bad_row(tmp_pat
                                    _req(tmp_path), trajectory_dir=str(tmp_path),
                                    timeout_s=10.0)
     assert out.final_text == "ok" and out.checks is None
+
+
+def test_an_entrypoint_that_raised_says_its_count_is_missing(tmp_path):
+    """The agent's own failure is a rollout result, and the count it lacks
+    is said like any other. Mutation: leave the raise path unstated -> red."""
+    def agent(_t: str) -> str:
+        raise RuntimeError("boom")
+
+    out = R.run_rollout_in_process(resolve_entrypoint(agent, input_shape="text"),
+                                   _req(tmp_path), trajectory_dir=str(tmp_path),
+                                   timeout_s=10.0)
+    assert out.exclusion_reason == "entrypoint_error"
+    (said,) = _uncounted(out)
+    assert "no policy call" in said["detail"]
+
+
+def test_a_command_that_reports_its_own_count_carries_no_statement(tmp_path):
+    argv = _command_agent(tmp_path, "print('done')\n")
+    traj = tmp_path / "traj"
+    env = {"PATH": os.environ["PATH"], "PERCEPTEYE_TRAJECTORY_DIR": str(traj)}
+    out = R.run_rollout_as_command(argv, _req(tmp_path, "rl_cmd_ok"),
+                                   trajectory_dir=str(traj), timeout_s=10.0, env=env)
+    assert out.final_text == "done"
+    assert out.llm_call_count is None
+    (said,) = _uncounted(out)
+    assert said["unobserved"] == [f"command ({os.path.basename(sys.executable)})"]
+
+    from agent_flywheel.event_stream import CommandOutputProjection
+
+    class _Counts:
+        def project(self, stdout: str) -> CommandOutputProjection:
+            return CommandOutputProjection(recognized=True, final_text="done",
+                                           llm_call_count=2)
+
+    out = R.run_rollout_as_command(argv, _req(tmp_path, "rl_cmd_counted"),
+                                   trajectory_dir=str(traj), timeout_s=10.0, env=env,
+                                   output_adapter=_Counts())
+    assert out.llm_call_count == 2
+    assert _uncounted(out) == []

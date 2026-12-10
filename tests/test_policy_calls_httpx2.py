@@ -180,3 +180,32 @@ def test_httpx2_is_put_back_after_the_rollout(llm, tmp_path):
     before = (httpx2.Client.send, httpx2.AsyncClient.send)
     _run(lambda _t: "x", llm, tmp_path)
     assert (httpx2.Client.send, httpx2.AsyncClient.send) == before
+
+
+def test_a_client_wrapped_after_the_sdk_still_reads_as_counted(llm, tmp_path):
+    """An error reporter or tracer that wraps ``send`` after the SDK (with
+    ``functools.wraps``, which carries the SDK's mark over) still sends
+    through the SDK's wrapper: the count is whole and nothing is named."""
+    import functools
+
+    pytest.importorskip("openai")
+    original = httpx2.Client.send
+
+    def agent(_text: str) -> str:
+        inner = httpx2.Client.send  # the SDK's, inside the rollout
+
+        @functools.wraps(inner)
+        def traced(self, request, *a, **k):
+            return inner(self, request, *a, **k)
+
+        httpx2.Client.send = traced  # stays until the rollout ends
+        with httpx2.Client() as c:
+            c.post(f"{llm}/chat/completions", json={})
+        return "x"
+
+    try:
+        out = _run(agent, llm, tmp_path)
+    finally:
+        httpx2.Client.send = original
+    assert out.llm_call_count == 1
+    assert _uncounted(out) == []

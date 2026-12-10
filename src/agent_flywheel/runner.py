@@ -384,6 +384,26 @@ def _attach_recorded_checks(out: RolloutOutput, trajectory_dir: str) -> None:
     out.checks_dropped += unreadable
 
 
+def _say_uncounted(out: RolloutOutput, detail: str, *,
+                   unobserved: list[str] | None = None) -> None:
+    """A rollout reported with no count from a path where this process took
+    none says so (``policy_calls.uncounted_event``): the killed child and
+    the command. The in-process path states its own, with what it counted
+    through."""
+    from .policy_calls import uncounted_event
+
+    out.events = [*out.events, uncounted_event(
+        detail, counted_through=[], unobserved=unobserved)]
+
+
+def _argv0(argv: Any) -> str:
+    """The command's program name, never its path or its arguments."""
+    try:
+        return os.path.basename(str(next(iter(argv)))) or "command"
+    except (StopIteration, TypeError):
+        return "command"
+
+
 def _cut_detail(what: str, timeout_s: float) -> str:
     """How the SDK says it cut a rollout off: ONE wording for every path."""
     return f"the SDK stopped the {what} at its {timeout_s:.0f}s time limit"
@@ -918,6 +938,14 @@ def run_rollout_as_command(
         # ending is kept in the cut's detail rather than lost to it.
         if cut is not None:
             _state_the_cut(out, cut)
+        # NEVER A SILENT NONE. A command's model clients run in its own
+        # process, where this SDK patches nothing: its only count is the one
+        # the command reports (an output adapter's). Without one, say so.
+        if out.llm_call_count is None:
+            _say_uncounted(out, (
+                "a command's model calls are not observed by the SDK, which "
+                "patches no client in the command's process; it reported no "
+                "llm_call_count"), unobserved=[f"command ({_argv0(argv)})"])
         return out
 
     try:
@@ -2042,6 +2070,14 @@ class RolloutRunner:
             # twice.
             if not answered:
                 _attach_recorded_checks(out, trajectory_dir)
+                # The child counted its policy calls (``policy_calls``) and
+                # never answered, so the count went with it: said, never a
+                # silent None. An answering child stated its own.
+                if out.llm_call_count is None:
+                    _say_uncounted(out, (
+                        f"the entrypoint's process ended without an answer "
+                        f"({out.exclusion_reason}), and the policy calls it "
+                        f"counted were lost with it"))
             if cut is not None:
                 _state_the_cut(out, cut)
             return out
