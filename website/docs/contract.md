@@ -88,7 +88,7 @@ The last row is the one place the Python shape and the wire shape differ on purp
 | PerceptEye-authored | why an agent cannot know it |
 |:--|:--|
 | the grade | computed by the compiled suite after the report; it comes back on the report ack |
-| the gateway's completion count | counted at the gateway. `llm_call_count` is the policy calls the agent side saw *answered* (a call refused with 400 or above is in neither count), and a mismatch means traffic escaped the wire |
+| the gateway's completion count | counted at the gateway. `llm_call_count` is the policy calls the agent side saw *answered* (a call refused with 400 or above is in neither count), and a mismatch means traffic escaped the wire. A call still in flight when the agent ended was not answered by then: it is not in the count, does not void it, and is named by an `llm_calls_in_flight` event (`in_flight`: how many), in both SDKs |
 | rendered-prompt sha, tool-schema digest, sampling params, tokenizer | observed at the gateway. For OPSD, `agent_fingerprint.execution_sha256` is SDK-authored from canonical registration/discovery facts plus opaque adapter-attested components; unreadable or lossy discovery yields no affirmative digest |
 
 Gateway policy identity and the SDK execution identity are recorded separately and never conflated. The latter is still client-side attestation, not an authenticated host identity. `to_wire()` also raises `ContractViolation` if it would ever emit a key outside `WIRE_KEYS` — a guard against a future edit, not a runtime filter.

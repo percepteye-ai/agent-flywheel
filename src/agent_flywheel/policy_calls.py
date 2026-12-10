@@ -35,6 +35,15 @@ refusal is passed back as an error and stored nowhere. Withholding the whole
 count for one refused call held a rollout out of training as
 ``llm_calls_unobserved`` when both counts would have agreed.
 
+AT THE AGENT'S END the same rule holds. A call the agent started and did
+not wait for (a thread or task it left running) was not answered when it
+ended (:meth:`_Count.end`): it is not counted, does not void the rest, and
+is NAMED -- the rollout carries an ``llm_calls_in_flight`` event
+(:func:`in_flight_event`) saying how many. If the gateway goes on to answer
+and record one, the counts disagree and the control plane holds the rollout
+out on that; the event is what says why. Not named at the deadline cut,
+whose stated termination already says calls were cut off.
+
 THE COUNT OUTLIVES THE PROCESS. Every counted call replaces
 ``<trajectory dir>/policy_calls.json`` (:data:`COUNT_FILENAME`) with the
 running count, atomically, so a child the parent kills at its deadline --
@@ -64,9 +73,10 @@ from typing import Any
 
 from .outcomes import hosted_base_for
 
-__all__ = ["COUNTED_CLIENTS", "COUNT_FILENAME", "MODEL_CLIENTS",
-           "UNCOUNTED_EVENT", "answered", "count_policy_calls",
-           "is_count_file", "read_persisted_count", "uncounted_event"]
+__all__ = ["COUNTED_CLIENTS", "COUNT_FILENAME", "IN_FLIGHT_EVENT",
+           "MODEL_CLIENTS", "UNCOUNTED_EVENT", "answered",
+           "count_policy_calls", "in_flight_event", "is_count_file",
+           "read_persisted_count", "uncounted_event"]
 
 #: THE clients counted, as ``(module, class, is_async)``: every HTTP client
 #: the supported model clients send through. The installer patches this
@@ -86,6 +96,10 @@ MODEL_CLIENTS: tuple[str, ...] = ("openai", "anthropic")
 #: The kind of the event a rollout carries when its count is missing or
 #: cannot cover every model client loaded. The Node SDK emits the same kind.
 UNCOUNTED_EVENT = "llm_calls_uncounted"
+#: The kind of the event a rollout carries when policy calls it started were
+#: still in flight when the agent ended (:func:`in_flight_event`). The Node
+#: SDK emits the same kind.
+IN_FLIGHT_EVENT = "llm_calls_in_flight"
 #: The file in a rollout's trajectory directory that holds the policy calls
 #: counted so far, ``{"llm_call_count": <n>}``, replaced on every counted
 #: call. The SDK's own bookkeeping, never collected as an artifact
@@ -96,7 +110,8 @@ COUNT_FILENAME = "policy_calls.json"
 _MARK = "__percepteye_counts_policy_calls__"
 
 _lock = threading.Lock()
-#: llm_url prefix -> [count, hosted prefix, trajectory dir or None]. Keyed by URL, not by context:
+#: llm_url prefix -> [count, hosted prefix, trajectory dir or None, calls in
+#: flight, open]. Keyed by URL, not by context:
 #: an agent's HTTP client may run on threads the rollout's context never
 #: reaches, and every rollout has its own gateway URL.
 _active: dict[str, list[Any]] = {}
@@ -173,19 +188,35 @@ def is_count_file(name: str) -> bool:
         name.startswith(f"{COUNT_FILENAME}.") and name.endswith(".tmp"))
 
 
-def _note(method: Any, url: Any, status: Any) -> None:
-    if str(method).upper() != "POST" or not answered(status):
-        return
+def _start(method: Any, url: Any) -> list[Any] | None:
+    """The slot of the rollout a policy call is being sent for, with the
+    call counted as in flight in it; None when it is not a policy call."""
+    if str(method).upper() != "POST":
+        return None
     u = str(url)
     with _lock:
         for prefix, slot in _active.items():
             if u.startswith(prefix) and not (slot[1] and u.startswith(slot[1])):
-                slot[0] += 1
-                # Under the lock, so the file never goes backwards: two
-                # threads' calls land in the order they were counted.
-                if slot[2]:
-                    _persist(slot[2], slot[0])
-                return
+                slot[3] += 1
+                return slot
+    return None
+
+
+def _settle(slot: list[Any] | None, status: Any) -> None:
+    """The call :func:`_start` opened in ``slot`` ended with ``status``
+    (None: never answered). Counted when it was :func:`answered` and its
+    rollout's block is still open; a call that ends after the agent ended
+    was in flight at the end and is not counted."""
+    if slot is None:
+        return
+    with _lock:
+        slot[3] -= 1
+        if slot[4] and answered(status):
+            slot[0] += 1
+            # Under the lock, so the file never goes backwards: two
+            # threads' calls land in the order they were counted.
+            if slot[2]:
+                _persist(slot[2], slot[0])
 
 
 def _patch(owner: Any, name: str, wrap: Any) -> None:
@@ -198,17 +229,27 @@ def _patch(owner: Any, name: str, wrap: Any) -> None:
 
 def _sync(orig: Any) -> Any:
     def send(self: Any, request: Any, *a: Any, **k: Any) -> Any:
-        resp = orig(self, request, *a, **k)
-        _note(request.method, request.url, resp.status_code)
-        return resp
+        slot = _start(request.method, request.url)
+        status = None
+        try:
+            resp = orig(self, request, *a, **k)
+            status = resp.status_code
+            return resp
+        finally:
+            _settle(slot, status)
     return send
 
 
 def _async(orig: Any) -> Any:
     async def send(self: Any, request: Any, *a: Any, **k: Any) -> Any:
-        resp = await orig(self, request, *a, **k)
-        _note(request.method, request.url, resp.status_code)
-        return resp
+        slot = _start(request.method, request.url)
+        status = None
+        try:
+            resp = await orig(self, request, *a, **k)
+            status = resp.status_code
+            return resp
+        finally:
+            _settle(slot, status)
     return send
 
 
@@ -276,18 +317,51 @@ def uncounted_event(detail: str, *, counted_through: list[str],
     return event
 
 
+def in_flight_event(in_flight: int) -> dict[str, Any]:
+    """THE ``llm_calls_in_flight`` event: ``in_flight`` policy calls the
+    rollout started were not answered when the agent ended, so they are not
+    in ``llm_call_count`` and void nothing in it. Said because the gateway
+    may still answer and record one, and the two counts then disagree.
+    ``rollout.js inFlightEvent`` builds the same event in Node."""
+    return {"kind": IN_FLIGHT_EVENT,
+            "detail": (f"{in_flight} policy call(s) were still in flight when "
+                       f"the agent ended; they are not in llm_call_count"),
+            "in_flight": in_flight}
+
+
 class _Count:
     """The live count for one rollout; :attr:`value` is final after exit."""
 
     def __init__(self, slot: list[Any], *, watched: bool = True) -> None:
         self._slot = slot
         self._watched = watched
+        self._in_flight_at_end: int | None = None
+
+    def end(self) -> None:
+        """The agent ended (returned, raised, or was cut): from here no call
+        is counted, and :attr:`in_flight` is the calls still open NOW. Taken
+        before an async agent's loop cancels its leftover tasks, so a call
+        it did not wait for is named rather than lost to the cancel.
+        Idempotent: the first end is the agent's."""
+        with _lock:
+            if self._in_flight_at_end is None:
+                self._slot[4] = False
+                self._in_flight_at_end = self._slot[3]
 
     @property
     def value(self) -> int | None:
         with _lock:
             n = self._slot[0]
         return n or None
+
+    @property
+    def in_flight(self) -> int:
+        """The policy calls sent for this rollout and not ended when the
+        agent ended (:meth:`end`), or not ended yet before it has."""
+        with _lock:
+            if self._in_flight_at_end is not None:
+                return self._in_flight_at_end
+            return self._slot[3]
 
     def uncounted_event(self) -> dict[str, Any] | None:
         """What the rollout says about a count this module could not give
@@ -324,11 +398,12 @@ def count_policy_calls(llm_url: str | None,
     lands when ``persist_to`` (the rollout's trajectory directory) is given."""
     global _installed
     if not isinstance(llm_url, str) or not llm_url.strip():
-        yield _Count([0, None, None], watched=False)
+        yield _Count([0, None, None, 0, False], watched=False)
         return
     prefix = _norm(llm_url)
     hosted = hosted_base_for(llm_url)
-    slot: list[Any] = [0, _norm(hosted) if hosted else None, persist_to or None]
+    slot: list[Any] = [0, _norm(hosted) if hosted else None, persist_to or None,
+                       0, True]
     with _lock:
         _active[prefix] = slot
         if _installed == 0:
@@ -338,6 +413,9 @@ def count_policy_calls(llm_url: str | None,
         yield _Count(slot)
     finally:
         with _lock:
+            # Closed: a call still in flight ends after the agent did, and
+            # is not counted (THE RULE: it was not answered by the end).
+            slot[4] = False
             _active.pop(prefix, None)
             _installed -= 1
             if _installed == 0:

@@ -174,7 +174,7 @@ def run_rollout_in_process(
                 adapters, llm_url=rollout.llm_url, api_key=rollout.api_key
             )
             _ = report
-        from .policy_calls import count_policy_calls
+        from .policy_calls import count_policy_calls, in_flight_event
 
         with _RolloutScope(rollout.rollout_id, trajectory_dir,
                            task_id=(rollout.metadata or {}).get("task_id"),
@@ -182,9 +182,11 @@ def run_rollout_in_process(
                 count_policy_calls(rollout.llm_url,
                                    persist_to=trajectory_dir) as policy_calls:
             arg = resolved.build_arg(rollout.turn_input)
+            timed_out = False
             try:
                 if resolved.is_async:
-                    raw = asyncio.run(_await_with_timeout(resolved.fn(arg), timeout_s))
+                    raw = asyncio.run(_await_with_timeout(
+                        resolved.fn(arg), timeout_s, on_end=policy_calls.end))
                 else:
                     # A worker thread starts with an EMPTY context, so the
                     # rollout binding set just above would be invisible inside
@@ -206,12 +208,14 @@ def run_rollout_in_process(
                     try:
                         raw = fut.result(timeout=timeout_s)
                     except BaseException:
+                        policy_calls.end()
                         # wait=False: stop waiting on the wedged worker. Python
                         # cannot kill a thread, which is exactly why subprocess
                         # is the default and the only isolation with a real
                         # timeout.
                         pool.shutdown(wait=False, cancel_futures=True)
                         raise
+                    policy_calls.end()
                     pool.shutdown(wait=True)
             # The policy calls counted so far ride EVERY exit, not only the
             # agent's return. A timed-out or crashed rollout with no count is
@@ -225,6 +229,7 @@ def run_rollout_in_process(
             # timed-out ASYNC agent was reported as ``entrypoint_error`` --
             # its own failure -- on the oldest Python this SDK supports.
             except (_cf.TimeoutError, asyncio.TimeoutError):
+                timed_out = True
                 out = RolloutOutput(
                     final_text="",
                     exclusion_reason="deadline_exceeded",
@@ -263,6 +268,15 @@ def run_rollout_in_process(
                 uncounted = policy_calls.uncounted_event()
                 if uncounted is not None:
                     out.events = [*out.events, uncounted]
+                # A call the agent ENDED with in flight (it returned or
+                # raised without waiting for it) was not answered by its
+                # end: not in the count, voiding nothing, and NAMED, the
+                # same as the Node SDK's agent end. Not at the cut: a call
+                # in flight is what a cut leaves, and the cut is the
+                # rollout's stated termination.
+                in_flight = policy_calls.in_flight
+                if in_flight > 0 and not timed_out:
+                    out.events = [*out.events, in_flight_event(in_flight)]
     finally:
         for u in unbinds:
             # Best effort: a failed unbind must not lose a rollout's result.
@@ -282,10 +296,19 @@ def run_rollout_in_process(
     return out
 
 
-async def _await_with_timeout(coro: Any, timeout_s: float) -> Any:
+async def _await_with_timeout(coro: Any, timeout_s: float, *,
+                              on_end: Any = None) -> Any:
+    """``coro`` within ``timeout_s``; ``on_end`` runs the moment it ends,
+    INSIDE the loop -- before ``asyncio.run`` cancels the tasks the agent
+    left running, so what was still in flight is read as the agent left it
+    (``policy_calls._Count.end``)."""
     import asyncio
 
-    return await asyncio.wait_for(coro, timeout=timeout_s)
+    try:
+        return await asyncio.wait_for(coro, timeout=timeout_s)
+    finally:
+        if on_end is not None:
+            on_end()
 
 
 def _coerce_output(raw: Any) -> RolloutOutput:
