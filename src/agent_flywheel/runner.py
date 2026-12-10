@@ -3516,9 +3516,14 @@ class RolloutRunner:
                 continue
             # The SDK's own bookkeeping, not the agent's work: the tool calls
             # are reported as tool calls, and the policy-call count as
-            # ``llm_call_count``.
+            # ``llm_call_count``. The count file is the SDK's only where the
+            # SDK writes it -- this directory's top, on the Python paths. A
+            # command runs IN this directory and the SDK writes no count for
+            # it, so a ``policy_calls.json`` there is the command's own work
+            # and is collected like any other.
             if (not path.is_file() or path.name == TOOL_CALLS_FILENAME
-                    or is_count_file(path.name)):
+                    or (self._command is None and path.parent == root
+                        and is_count_file(path.name))):
                 continue
             # Defence in depth against a link ABOVE this path (a symlinked
             # parent dir would make every child look ordinary): prove the

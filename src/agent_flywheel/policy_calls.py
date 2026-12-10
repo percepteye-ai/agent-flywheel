@@ -51,7 +51,9 @@ event names the clients it counted on and every loaded model client
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
 import sys
 import threading
 import types
@@ -108,6 +110,13 @@ def _norm(url: str) -> str:
     return url.rstrip("/") + "/"
 
 
+#: A status as text, exactly as ``model-calls.js answered`` accepts one: an
+#: optional sign and ASCII digits, inside JavaScript's ``\s`` (spelled out,
+#: since Python's ``\s`` is a different set).
+_JS_SPACE = "[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*"
+_STATUS_TEXT = re.compile(f"{_JS_SPACE}([+-]?[0-9]+){_JS_SPACE}")
+
+
 def answered(status: Any) -> bool:
     """THE predicate a policy call is counted by: it was answered, below 400.
     A refusal (4xx, 5xx) served no completion, so the gateway recorded none
@@ -116,10 +125,15 @@ def answered(status: Any) -> bool:
     ``tests/test_policy_call_count_parity.py`` drives both."""
     if isinstance(status, bool):
         return False
-    try:
-        return int(status) < 400
-    except (TypeError, ValueError, OverflowError):
-        return False
+    if isinstance(status, int):  # http.HTTPStatus included
+        return status < 400
+    if isinstance(status, float):
+        return math.isfinite(status) and status < 400
+    # A string is read only as Node reads one: optional sign, ASCII digits,
+    # surrounding space. ``int()`` alone took ``"1_00"`` and non-ASCII
+    # digits, which Node refuses -- two rules under one name.
+    match = _STATUS_TEXT.fullmatch(status) if isinstance(status, str) else None
+    return match is not None and int(match.group(1)) < 400
 
 
 def _persist(directory: str, count: int) -> None:

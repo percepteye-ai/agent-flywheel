@@ -165,8 +165,10 @@ def test_the_count_file_is_never_collected_as_the_agents_work(tmp_path):
     drop the ``is_count_file`` exclusion -> collected, red."""
     class _T:
         agent_id = "a"
-    runner = R.RolloutRunner(["true"], transport=_T(), input_shape="text",
-                             artifacts_dir=str(tmp_path))
+    runner = R.RolloutRunner("fixture_agent:build_records_checks_then_hangs",
+                             transport=_T(), input_shape="text",
+                             artifacts_dir=str(tmp_path),
+                             isolation="subprocess")
     req = RolloutRequest(rollout_id="rl_art", turn_input="t", llm_url="u",
                          api_key="k", artifacts_dir=str(tmp_path),
                          deadline_ts=time.time() + 60)
@@ -175,7 +177,29 @@ def test_the_count_file_is_never_collected_as_the_agents_work(tmp_path):
     (root / COUNT_FILENAME).write_text('{"llm_call_count": 2}')
     (root / f"{COUNT_FILENAME}.123.456.tmp").write_text('{"llm_c')
     (root / "answer.txt").write_text("42")
+    (root / "sub").mkdir()
+    (root / "sub" / COUNT_FILENAME).write_text("the agent's own")
     out = RolloutOutput(final_text="")
     runner._collect_artifacts(req, out)
-    assert sorted(out.artifacts) == ["answer.txt"]
+    assert sorted(out.artifacts) == ["answer.txt", f"sub/{COUNT_FILENAME}"]
     assert is_count_file(COUNT_FILENAME) and not is_count_file("answer.txt")
+
+
+def test_a_commands_own_count_named_file_is_its_work(tmp_path):
+    """A command runs IN the trajectory directory and the SDK writes no
+    count for it, so a file of that name there is the command's artifact,
+    never silently dropped. Mutation: exclude it on the command path too ->
+    not collected, red."""
+    class _T:
+        agent_id = "a"
+    runner = R.RolloutRunner(["true"], transport=_T(), input_shape="text",
+                             artifacts_dir=str(tmp_path))
+    req = RolloutRequest(rollout_id="rl_cmd_art", turn_input="t", llm_url="u",
+                         api_key="k", artifacts_dir=str(tmp_path),
+                         deadline_ts=time.time() + 60)
+    root = tmp_path / "_percepteye" / R._attempt_key(req)
+    root.mkdir(parents=True)
+    (root / COUNT_FILENAME).write_text('{"calls": "mine"}')
+    out = RolloutOutput(final_text="")
+    runner._collect_artifacts(req, out)
+    assert sorted(out.artifacts) == [COUNT_FILENAME]
