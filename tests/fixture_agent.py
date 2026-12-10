@@ -283,3 +283,35 @@ class RecordsOnlyAnUnreadableCheck:
 
 def build_records_only_an_unreadable_check() -> RecordsOnlyAnUnreadableCheck:
     return RecordsOnlyAnUnreadableCheck()
+
+
+class CallsThePolicyThenStops:
+    """Makes two policy calls the gateway answers and one it refuses, then
+    either hangs past its budget (the parent kills it) or dies without an
+    answer: the child whose count would otherwise die with it."""
+
+    def __init__(self, then: str) -> None:
+        self.then = then
+
+    def invoke(self, task: str) -> str:
+        import time
+
+        import httpx
+
+        base = os.environ["OPENAI_BASE_URL"].rstrip("/")
+        with httpx.Client() as client:
+            client.post(f"{base}/chat/completions", json={})
+            client.post(f"{base}/fail/chat/completions", json={})
+            client.post(f"{base}/chat/completions", json={})
+        if self.then == "crash":
+            os._exit(3)
+        time.sleep(120)
+        return "late"
+
+
+def build_calls_the_policy_then_hangs() -> CallsThePolicyThenStops:
+    return CallsThePolicyThenStops("hang")
+
+
+def build_calls_the_policy_then_crashes() -> CallsThePolicyThenStops:
+    return CallsThePolicyThenStops("crash")

@@ -120,10 +120,12 @@ def test_a_child_the_parent_kills_still_reports_its_checks(tmp_path, monkeypatch
     out = runner.run_one(_req(tmp_path, "rl_killed"))
     assert "was killed" in (out.exclusion_detail or "")
     assert out.checks == STANDING
-    # The child's count died with it, and the report says so. Mutation:
-    # skip the statement on the killed child -> no event, red.
+    # The child counted no policy call before the kill, and the report says
+    # so (``test_policy_call_count_survives_the_kill`` drives one that did).
+    # Mutation: skip the statement on the killed child -> no event, red.
     (said,) = _uncounted(out)
-    assert "lost with it" in said["detail"] and "deadline_exceeded" in said["detail"]
+    assert ("counted no policy call" in said["detail"]
+            and "deadline_exceeded" in said["detail"])
     assert said["counted_through"] == []
     assert out.termination["class"] == "time_limit"
     assert out.termination["detail"].startswith("the SDK stopped the entrypoint")

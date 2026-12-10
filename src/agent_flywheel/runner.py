@@ -76,6 +76,7 @@ from .outcomes import (
     hosted_base_for,
     read_recorded_checks,
 )
+from .policy_calls import is_count_file, read_persisted_count
 from .transport import AttachTransport, sleep_ms
 
 __all__ = ["RolloutRunner", "run_rollout_in_process"]
@@ -178,7 +179,8 @@ def run_rollout_in_process(
         with _RolloutScope(rollout.rollout_id, trajectory_dir,
                            task_id=(rollout.metadata or {}).get("task_id"),
                            hosted_url=hosted_base_for(rollout.llm_url)), \
-                count_policy_calls(rollout.llm_url) as policy_calls:
+                count_policy_calls(rollout.llm_url,
+                                   persist_to=trajectory_dir) as policy_calls:
             arg = resolved.build_arg(rollout.turn_input)
             try:
                 if resolved.is_async:
@@ -387,9 +389,9 @@ def _attach_recorded_checks(out: RolloutOutput, trajectory_dir: str) -> None:
 def _say_uncounted(out: RolloutOutput, detail: str, *,
                    unobserved: list[str] | None = None) -> None:
     """A rollout reported with no count from a path where this process took
-    none says so (``policy_calls.uncounted_event``): the killed child and
-    the command. The in-process path states its own, with what it counted
-    through."""
+    none says so (``policy_calls.uncounted_event``): a child that never
+    answered and wrote no count, and the command. The in-process path
+    states its own, with what it counted through."""
     from .policy_calls import uncounted_event
 
     out.events = [*out.events, uncounted_event(
@@ -2071,13 +2073,18 @@ class RolloutRunner:
             if not answered:
                 _attach_recorded_checks(out, trajectory_dir)
                 # The child counted its policy calls (``policy_calls``) and
-                # never answered, so the count went with it: said, never a
-                # silent None. An answering child stated its own.
+                # never answered. It wrote the running count as each call
+                # landed (``policy_calls.json``), so the count it had reached
+                # at the kill or crash is reported; only a child that never
+                # counted one says it has none. An answering child stated
+                # its own.
+                if out.llm_call_count is None:
+                    out.llm_call_count = read_persisted_count(trajectory_dir)
                 if out.llm_call_count is None:
                     _say_uncounted(out, (
                         f"the entrypoint's process ended without an answer "
-                        f"({out.exclusion_reason}), and the policy calls it "
-                        f"counted were lost with it"))
+                        f"({out.exclusion_reason}) and had counted no policy "
+                        f"call before it did"))
             if cut is not None:
                 _state_the_cut(out, cut)
             return out
@@ -3507,7 +3514,11 @@ class RolloutRunner:
             if path.is_symlink():
                 out.artifacts[str(path.relative_to(root))] = "skipped:symlink"
                 continue
-            if not path.is_file() or path.name == TOOL_CALLS_FILENAME:
+            # The SDK's own bookkeeping, not the agent's work: the tool calls
+            # are reported as tool calls, and the policy-call count as
+            # ``llm_call_count``.
+            if (not path.is_file() or path.name == TOOL_CALLS_FILENAME
+                    or is_count_file(path.name)):
                 continue
             # Defence in depth against a link ABOVE this path (a symlinked
             # parent dir would make every child look ordinary): prove the

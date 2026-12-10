@@ -24,6 +24,24 @@ importable. ``httpx2`` was not, and every rollout of an agent on ``openai``
 3.x reported no count and was held out of training as
 ``llm_calls_unobserved`` while nothing anywhere said why.
 
+THE RULE, one in both SDKs (``policy_calls.answered`` here, ``model-calls.js
+answered`` in Node): a call is counted when it was ANSWERED below 400, and a
+call answered 400 or above, or never answered (the connection failed, or the
+rollout was cut first), is not counted and does not void the calls that were.
+That is what the count is compared against: the control plane reconciles it
+with the completions its gateway RECORDED for the rollout, and the gateway
+records a completion only for a call it answered successfully -- an upstream
+refusal is passed back as an error and stored nowhere. Withholding the whole
+count for one refused call held a rollout out of training as
+``llm_calls_unobserved`` when both counts would have agreed.
+
+THE COUNT OUTLIVES THE PROCESS. Every counted call replaces
+``<trajectory dir>/policy_calls.json`` (:data:`COUNT_FILENAME`) with the
+running count, atomically, so a child the parent kills at its deadline --
+or that crashes, or loses its lease -- leaves the count it had reached, and
+the parent reports it (:func:`read_persisted_count`). Only a rollout where
+nothing was ever counted is reported without one.
+
 A rollout with no counted call reports ``None``, never ``0``: a client this
 module does not see would otherwise be reported as "made no calls". And the
 rollout SAYS SO (:meth:`_Count.uncounted_event`): an ``llm_calls_uncounted``
@@ -32,17 +50,21 @@ event names the clients it counted on and every loaded model client
 """
 from __future__ import annotations
 
+import json
+import os
 import sys
 import threading
 import types
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 from .outcomes import hosted_base_for
 
-__all__ = ["COUNTED_CLIENTS", "MODEL_CLIENTS", "UNCOUNTED_EVENT",
-           "count_policy_calls", "uncounted_event"]
+__all__ = ["COUNTED_CLIENTS", "COUNT_FILENAME", "MODEL_CLIENTS",
+           "UNCOUNTED_EVENT", "answered", "count_policy_calls",
+           "is_count_file", "read_persisted_count", "uncounted_event"]
 
 #: THE clients counted, as ``(module, class, is_async)``: every HTTP client
 #: the supported model clients send through. The installer patches this
@@ -62,12 +84,17 @@ MODEL_CLIENTS: tuple[str, ...] = ("openai", "anthropic")
 #: The kind of the event a rollout carries when its count is missing or
 #: cannot cover every model client loaded. The Node SDK emits the same kind.
 UNCOUNTED_EVENT = "llm_calls_uncounted"
+#: The file in a rollout's trajectory directory that holds the policy calls
+#: counted so far, ``{"llm_call_count": <n>}``, replaced on every counted
+#: call. The SDK's own bookkeeping, never collected as an artifact
+#: (:func:`is_count_file`).
+COUNT_FILENAME = "policy_calls.json"
 #: Set on every wrapper this module installs, so "is this client counted"
 #: is read off the client itself.
 _MARK = "__percepteye_counts_policy_calls__"
 
 _lock = threading.Lock()
-#: llm_url prefix -> [count, hosted prefix]. Keyed by URL, not by context:
+#: llm_url prefix -> [count, hosted prefix, trajectory dir or None]. Keyed by URL, not by context:
 #: an agent's HTTP client may run on threads the rollout's context never
 #: reaches, and every rollout has its own gateway URL.
 _active: dict[str, list[Any]] = {}
@@ -81,19 +108,69 @@ def _norm(url: str) -> str:
     return url.rstrip("/") + "/"
 
 
-def _note(method: Any, url: Any, status: Any) -> None:
-    if str(method).upper() != "POST":
-        return
+def answered(status: Any) -> bool:
+    """THE predicate a policy call is counted by: it was answered, below 400.
+    A refusal (4xx, 5xx) served no completion, so the gateway recorded none
+    and the count must not hold one; it does not void the calls that were
+    answered. ``model-calls.js answered`` is the same rule in Node, and
+    ``tests/test_policy_call_count_parity.py`` drives both."""
+    if isinstance(status, bool):
+        return False
     try:
-        if int(status) >= 400:
-            return
-    except (TypeError, ValueError):
+        return int(status) < 400
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _persist(directory: str, count: int) -> None:
+    """Replace ``<directory>/policy_calls.json`` with ``count``, atomically:
+    a process killed mid-write leaves the previous count, never half a file.
+    Best effort -- the agent's call it is counting must never fail on it."""
+    try:
+        os.makedirs(directory, exist_ok=True)
+        tmp = os.path.join(directory, f"{COUNT_FILENAME}.{os.getpid()}."
+                                      f"{threading.get_ident()}.tmp")
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"llm_call_count": count}, fh)
+        os.replace(tmp, os.path.join(directory, COUNT_FILENAME))
+    except OSError:
+        pass
+
+
+def read_persisted_count(trajectory_dir: str | os.PathLike[str]) -> int | None:
+    """The policy calls a rollout's process had counted when it last wrote
+    :data:`COUNT_FILENAME`, or None when it never wrote one (nothing was
+    counted) or the file does not hold a positive integer. Read by the
+    parent for a child that never answered: killed at its deadline, crashed,
+    or killed on a lost lease."""
+    try:
+        with open(Path(trajectory_dir) / COUNT_FILENAME, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError, RecursionError):
+        return None
+    n = data.get("llm_call_count") if isinstance(data, dict) else None
+    return n if type(n) is int and n > 0 else None
+
+
+def is_count_file(name: str) -> bool:
+    """Whether a trajectory file is :data:`COUNT_FILENAME` or one of its
+    in-flight replacements: the SDK's bookkeeping, not the agent's work."""
+    return name == COUNT_FILENAME or (
+        name.startswith(f"{COUNT_FILENAME}.") and name.endswith(".tmp"))
+
+
+def _note(method: Any, url: Any, status: Any) -> None:
+    if str(method).upper() != "POST" or not answered(status):
         return
     u = str(url)
     with _lock:
         for prefix, slot in _active.items():
             if u.startswith(prefix) and not (slot[1] and u.startswith(slot[1])):
                 slot[0] += 1
+                # Under the lock, so the file never goes backwards: two
+                # threads' calls land in the order they were counted.
+                if slot[2]:
+                    _persist(slot[2], slot[0])
                 return
 
 
@@ -173,9 +250,9 @@ def uncounted_event(detail: str, *, counted_through: list[str],
                     unobserved: list[str] | None = None) -> dict[str, Any]:
     """THE ``llm_calls_uncounted`` event, built in one place for every path
     that reports a rollout without the SDK's whole count: the in-process
-    count (:meth:`_Count.uncounted_event`), a child the parent had to kill
-    (its count died with it), and a command, whose clients the SDK cannot
-    observe at all. ``counted_through`` names the client modules the count
+    count (:meth:`_Count.uncounted_event`), a child that never answered and
+    had written no count (:data:`COUNT_FILENAME`), and a command, whose
+    clients the SDK cannot observe at all. ``counted_through`` names the client modules the count
     was taken on (empty when none was taken in this process); ``unobserved``
     names what sends through something the SDK cannot see."""
     event: dict[str, Any] = {"kind": UNCOUNTED_EVENT, "detail": detail[:500],
@@ -226,15 +303,18 @@ class _Count:
 
 
 @contextmanager
-def count_policy_calls(llm_url: str | None) -> Iterator[_Count]:
-    """Count completed policy requests to ``llm_url`` for the block's length."""
+def count_policy_calls(llm_url: str | None,
+                       persist_to: str | None = None) -> Iterator[_Count]:
+    """Count answered policy requests to ``llm_url`` for the block's length,
+    writing the running count to ``<persist_to>/policy_calls.json`` as each
+    lands when ``persist_to`` (the rollout's trajectory directory) is given."""
     global _installed
     if not isinstance(llm_url, str) or not llm_url.strip():
-        yield _Count([0, None], watched=False)
+        yield _Count([0, None, None], watched=False)
         return
     prefix = _norm(llm_url)
     hosted = hosted_base_for(llm_url)
-    slot: list[Any] = [0, _norm(hosted) if hosted else None]
+    slot: list[Any] = [0, _norm(hosted) if hosted else None, persist_to or None]
     with _lock:
         _active[prefix] = slot
         if _installed == 0:
